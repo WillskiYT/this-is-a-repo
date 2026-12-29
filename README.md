@@ -20,6 +20,10 @@ The game opens in your browser. Choose **Play solo**, or **Host for two** and se
 
 `node play.mjs --solo` skips the link. Someone on your network can then use your computer's local address with `:2130` on the end.
 
+### On the web, with a link that stays the same
+
+`render.yaml` sets the game up on [Render](https://render.com)'s free plan. In Render choose **New > Blueprint**, pick this repository and the branch that holds the game, and apply. It gives you an address that anyone can open. After 15 quiet minutes the free plan puts the game to sleep; the next visit wakes it in about a minute. Going to sleep or updating ends any open rooms.
+
 ### From this repository
 
 You need Node.js 20.19 or newer, and macOS 12 or newer on a Mac.

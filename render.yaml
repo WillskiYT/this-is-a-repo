@@ -1,0 +1,12 @@
+# Hosts the game on Render's free plan, so nobody has to run it at home: https://render.com/docs/infrastructure-as-code
+services:
+  - type: web
+    name: blue-bear-candy-co
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run bundle
+    startCommand: node dist-server/index.mjs
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
