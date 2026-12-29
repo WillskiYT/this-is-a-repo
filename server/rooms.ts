@@ -273,7 +273,11 @@ export class Rooms {
     if (this.map.size >= NET.maxRooms) this.sweep(true);
     if (this.map.size >= NET.maxRooms) return null;
     let code: string;
-    do code = Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); while (this.map.has(code));
+    do code = Rooms.code(); while (this.map.has(code));
+    return this.open(code, solo);
+  }
+  static code() { return Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); }
+  open(code: string, solo: boolean): Room {
     const r = new Room(code, solo);
     r.emptySince = Date.now();
     this.map.set(code, r);

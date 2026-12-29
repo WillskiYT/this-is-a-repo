@@ -20,9 +20,13 @@ The game opens in your browser. Choose **Play solo**, or **Host for two** and se
 
 `node play.mjs --solo` skips the link. Someone on your network can then use your computer's local address with `:2130` on the end.
 
-### On the web, with a link that stays the same
+### From a web page, with no server
 
-`render.yaml` sets the game up on [Render](https://render.com)'s free plan. In Render choose **New > Blueprint**, pick this repository and the branch that holds the game, and apply. It gives you an address that anyone can open. After 15 quiet minutes the free plan puts the game to sleep; the next visit wakes it in about a minute. Going to sleep or updating ends any open rooms.
+`docs/` holds a copy that needs no game server, ready for GitHub Pages: in the repository's **Settings > Pages**, choose **Deploy from a branch**, the branch that holds the game, and the folder `/docs`. Anyone with the address can play.
+
+There, the tab that hosts the night also runs it, and the two browsers talk straight to each other. PeerJS's free public service introduces them. Keep the host's tab open: closing it ends the night. Some school and work networks block direct connections.
+
+After changing the game, run `npm run pages` and commit `docs/`.
 
 ### From this repository
 
@@ -80,13 +84,14 @@ Live reload at http://localhost:5173. Tuning numbers (speeds, timers) are in `sh
 | `server/` | Rooms, and everything shared that players must agree on: doors, seats, who holds which box, deliveries, and the production line (`server/line.ts`) |
 | `shared/` | Message formats, tuning numbers and movement smoothing used by both |
 | `tools/` | Development scripts, and the ones that made the 3D models |
+| `docs/` | The built copy for GitHub Pages. Made by `npm run pages`, not edited by hand; its networking is in `client/direct.ts` |
 | `play.mjs` | Starts the game and opens the public link |
 
 The driver's computer runs the van and box physics; everyone else follows it, and it moves to the other computer if the driver leaves.
 
 After `node tools/fetch-assets.mjs`, run `node tools/slim-town-props.mjs` to thin out the street furniture again.
 
-`npm test` checks types and rules. `npm run build` then `npm run test:game` plays the game, van and production line included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). To feel lag yourself, start the server with `LAG_MS=50`.
+`npm test` checks types and rules. `npm run build` then `npm run test:game` plays the game, van and production line included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). `npm run pages` then `npm run test:pages` checks the copy without a server; `PAGES=1` in front of the other game tests runs them on it too. To feel lag yourself, start the server with `LAG_MS=50`.
 
 ## Stages
 

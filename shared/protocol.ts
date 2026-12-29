@@ -59,7 +59,8 @@ export type ClientMsg =
   | { t: 'echo'; c: number }
   | { t: 'leave' };
 
-export type JoinError = 'not_found' | 'full' | 'busy' | 'bad_request';
+/** 'ended': the friend whose browser ran the night has closed it. */
+export type JoinError = 'not_found' | 'full' | 'busy' | 'bad_request' | 'ended';
 export type ServerMsg =
   | { t: 'joined'; code: string; slot: number; token: string; peers: PeerInfo[]; world: WorldState; last: PackedState | null; sim: SimFrame; line: Line }
   | { t: 'error'; error: JoinError }

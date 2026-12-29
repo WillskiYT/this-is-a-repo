@@ -26,14 +26,14 @@ export async function loadAssets(progress: (k: number) => void): Promise<Assets>
   let done = 0;
   const track = async <T>(p: Promise<T>) => { const v = await p; progress(++done / total); return v; };
   const tex = async (n: string, kind: string) => {
-    const t = await track(tl.loadAsync(`/assets/textures/${n}_${kind}.webp`));
+    const t = await track(tl.loadAsync(`./assets/textures/${n}_${kind}.webp`));
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.anisotropy = 8;
     if (kind === 'diff') t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };
-  const model = (n: string) => track(gltf.loadAsync(`/assets/models/${n}.glb`));
-  const hdr = async (n: string) => { const t = await track(hl.loadAsync(`/assets/hdri/${n}.hdr`)); t.mapping = THREE.EquirectangularReflectionMapping; return t; };
+  const model = (n: string) => track(gltf.loadAsync(`./assets/models/${n}.glb`));
+  const hdr = async (n: string) => { const t = await track(hl.loadAsync(`./assets/hdri/${n}.hdr`)); t.mapping = THREE.EquirectangularReflectionMapping; return t; };
 
   const [worker, props, sets, env] = await Promise.all([
     model('worker'),

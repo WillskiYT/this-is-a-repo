@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blue Bear Candy Co.</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='%231d5bff'%3E%3Ccircle cx='9' cy='8' r='4'/%3E%3Ccircle cx='23' cy='8' r='4'/%3E%3Ccircle cx='16' cy='12' r='8'/%3E%3Cellipse cx='16' cy='23' rx='9' ry='8'/%3E%3C/g%3E%3C/svg%3E" />
+  <script type="module" crossorigin src="./build/index-CnLjdZKG.js"></script>
+  <link rel="stylesheet" crossorigin href="./build/index-Dl4h7Jf2.css">
+</head>
+<body>
+  <canvas id="view" tabindex="-1"></canvas>
+
+  <div id="hud" hidden>
+    <div id="dot"></div>
+    <div id="charge" hidden><i></i></div>
+    <div id="prompt" role="status"></div>
+    <div id="tags"></div>
+    <div id="job" hidden><strong></strong><span class="boxes"></span><em></em></div>
+    <ul id="todo" hidden></ul>
+    <div id="meter" hidden><b></b><div class="bar"><u></u><i></i></div><div class="lanes"><i></i><i></i><i></i></div><span></span></div>
+    <div id="drive" hidden><b></b><span>km/h</span><i>R</i><u>Lights off</u></div>
+    <dl id="hint"></dl>
+    <div id="line"></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="map" hidden><canvas></canvas><canvas></canvas></div>
+  </div>
+  <output id="fps" hidden></output>
+
+  <main id="desk">
+    <form id="card" autocomplete="off">
+      <h1>Blue Bear Candy Co.</h1>
+      <div id="loading"><div id="bar"></div><p id="loadtext">Unlocking the warehouse</p></div>
+
+      <section id="clockin" hidden>
+        <label class="name">Your name<input id="name" maxlength="16" placeholder="Employee" spellcheck="false" /></label>
+        <button type="button" id="solo" class="act">Play solo<small>Just you, the van and the boxes</small></button>
+        <button type="button" id="create" class="act">Host for two<small>Get a code to send your friend</small></button>
+        <div class="act join">
+          <label for="code">Join a friend<small>Type their four letters</small></label>
+          <input id="code" maxlength="4" placeholder="ABCD" spellcheck="false" autocapitalize="characters" aria-describedby="error" />
+          <button type="submit" id="join">Join</button>
+        </div>
+        <p id="error" role="alert"></p>
+        <button type="button" class="act" data-panel="settings">Settings</button>
+        <button type="button" class="act" data-panel="controls">Controls</button>
+      </section>
+
+      <section id="paused" hidden>
+        <p id="state"></p>
+        <button type="button" id="resume" class="act">Resume</button>
+        <button type="button" id="shiftinfo" class="act" data-panel="shift">Tonight</button>
+        <button type="button" id="invite" class="act">Invite a friend</button>
+        <button type="button" id="vanhome" class="act">Bring the van home</button>
+        <button type="button" class="act" data-panel="settings">Settings</button>
+        <button type="button" class="act" data-panel="controls">Controls</button>
+        <button type="button" id="leave" class="act">Leave shift</button>
+      </section>
+    </form>
+
+    <section id="panel" hidden>
+      <div id="p-shift" class="sheet" aria-label="Tonight">
+        <h2>Tonight</h2>
+        <div class="drop"><p>Deliver to</p><strong id="to"></strong><p id="count"></p></div>
+        <h3>On shift</h3>
+        <ul id="crew"></ul>
+        <div id="invitebox">
+          <h3>Room code</h3>
+          <div class="code"><strong id="roomcode"></strong><button type="button" id="copy">Copy invite link</button></div>
+          <p class="note">Your friend opens the link, or picks Join a friend and types the code.</p>
+        </div>
+      </div>
+
+      <div id="p-settings" class="sheet" aria-label="Settings">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" id="t-video" aria-controls="s-video">Graphics</button>
+          <button type="button" role="tab" id="t-game" aria-controls="s-game">Mouse, camera and sound</button>
+        </div>
+        <div id="s-video" role="tabpanel" aria-labelledby="t-video">
+          <div id="levels" role="radiogroup" aria-label="Graphics level"></div>
+          <p id="mix" class="note"></p>
+          <div id="gfx"></div>
+        </div>
+        <div id="s-game" role="tabpanel" aria-labelledby="t-game">
+          <h3>Mouse</h3>
+          <label class="opt"><span>Sensitivity</span><input id="s-sens" type="range" min="0.2" max="3" step="0.05" /><output></output></label>
+          <label class="opt"><span>Invert look up and down</span><input id="s-invert" type="checkbox" /></label>
+          <h3>Camera</h3>
+          <label class="opt"><span>Field of view<small>Wider shows more and feels faster</small></span><input id="s-fov" type="range" min="70" max="110" step="1" /><output></output></label>
+          <label class="opt"><span>Camera shake<small>Turn off if moving makes you queasy</small></span><input id="s-shake" type="checkbox" /></label>
+          <h3>Sound</h3>
+          <label class="opt"><span>Volume</span><input id="s-vol" type="range" min="0" max="1" step="0.05" /><output></output></label>
+        </div>
+      </div>
+
+      <div id="p-controls" class="sheet" aria-label="Controls">
+        <h2>Controls</h2>
+        <div class="keys">
+          <section><h3>On foot</h3><dl>
+            <dt>W A S D</dt><dd>Walk</dd><dt>Shift</dt><dd>Sprint</dd><dt>Space</dt><dd>Jump</dd><dt>C</dt><dd>Crouch</dd>
+            <dt>E</dt><dd>Use, pick up, get in the van</dd><dt>G</dt><dd>Put it down</dd><dt>Left mouse</dt><dd>Hold and let go to throw the box</dd><dt>R</dt><dd>Respirator on or off</dd></dl></section>
+          <section><h3>On the line</h3><dl>
+            <dt>E</dt><dd>Take a post, and leave it again</dd><dt>A D</dt><dd>Turn the gas, slide the tray</dd><dt>Mouse</dt><dd>Move in circles to stir</dd><dt>Left mouse</dt><dd>Hold to pour, or to fill a bag</dd></dl></section>
+          <section><h3>In the van</h3><dl>
+            <dt>W S</dt><dd>Drive, brake and reverse</dd><dt>A D</dt><dd>Steer</dd><dt>Space</dt><dd>Handbrake</dd><dt>F</dt><dd>Headlights</dd><dt>H</dt><dd>Horn</dd><dt>E</dt><dd>Get out</dd>
+            <dt>T</dt><dd>Put the van back on its wheels</dd></dl></section>
+          <section><h3>Any time</h3><dl>
+            <dt>M</dt><dd>Town map. The driver has to stop first</dd><dt>Q</dt><dd>Mark a spot</dd><dt>1 2 3</dt><dd>Wave, point, dance</dd><dt>Esc</dt><dd>This menu</dd></dl></section>
+        </div>
+      </div>
+    </section>
+
+    <button type="button" id="continue" hidden>Click to continue</button>
+  </main>
+</body>
+</html>

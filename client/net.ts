@@ -4,6 +4,15 @@ import { pack } from '../shared/protocol';
 type Handler = (m: ServerMsg) => void;
 export type NetStatus = 'offline' | 'connecting' | 'online' | 'reconnecting';
 
+/** True for the copy that plays straight from a web page, without a game server. */
+export const DIRECT = import.meta.env.MODE === 'pages';
+/** What we need from a connection. A WebSocket fits, and so does a direct line to a friend. */
+export interface Pipe {
+  readyState: number; bufferedAmount: number;
+  onopen: (() => void) | null; onmessage: ((e: { data: string }) => void) | null; onclose: (() => void) | null;
+  send(text: string): void; close(): void;
+}
+
 const read = (s: Storage, k: string) => { try { return s.getItem(k) ?? undefined; } catch { return undefined; } };
 const write = (s: Storage, k: string, v: string) => { try { s.setItem(k, v); } catch { /* private window */ } };
 
@@ -17,13 +26,16 @@ export class Net {
   onStatus: (s: NetStatus) => void = () => {};
   onFail: (e: JoinError | 'unreachable' | 'replaced') => void = () => {};
 
-  private ws: WebSocket | null = null;
+  private ws: Pipe | null = null;
   private name = '';
   private solo = false;
   private token = '';
   private tries = 0;
   private retry = 0;
   private heard = 0;
+  /** When a friend's night could first not be found again. */
+  private lost = 0;
+  private attempt = 0;
 
   constructor() {
     let ticked = performance.now();
@@ -36,7 +48,7 @@ export class Net {
       this.send({ t: 'echo', c: performance.now() });
       if (performance.now() - this.heard > 9000) this.ws?.close();     // the line is dead but nobody told us
     }, 1500);
-    addEventListener('online', () => { if (this.status === 'reconnecting') { clearTimeout(this.retry); this.open(); } });
+    addEventListener('online', () => { if (this.status === 'reconnecting') { clearTimeout(this.retry); void this.open(); } });
   }
 
   start(name: string, code: string, solo = false) {
@@ -45,8 +57,9 @@ export class Net {
     this.code = code;
     this.token = '';
     this.tries = 0;
+    this.lost = 0;
     this.set('connecting');
-    this.open();
+    void this.open();
   }
 
   leave() {
@@ -57,6 +70,8 @@ export class Net {
     ws?.close();
     this.slot = -1;
     this.code = '';
+    this.attempt++;
+    if (DIRECT) void import('./direct').then((d) => d.endNight());
     this.set('offline');
   }
 
@@ -71,8 +86,17 @@ export class Net {
 
   private set(s: NetStatus) { if (s !== this.status) { this.status = s; this.onStatus(s); } }
 
-  private open() {
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  private async open() {
+    const id = ++this.attempt;
+    let ws: Pipe;
+    if (DIRECT) {
+      try {
+        const direct = await import('./direct'), code = this.code || await direct.startNight(this.solo);
+        if (id !== this.attempt) { if (!this.code) direct.endNight(); return; }
+        this.code = code;
+        ws = direct.connect(code);
+      } catch { if (id === this.attempt) this.fail('unreachable'); return; }
+    } else ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`) as unknown as Pipe;
     this.ws = ws;
     ws.onopen = () => {
       if (!this.code) { this.send({ t: 'create', name: this.name, solo: this.solo }); return; }
@@ -85,7 +109,7 @@ export class Net {
       this.heard = performance.now();
       const m = JSON.parse(e.data) as ServerMsg;
       if (m.t === 'joined') {
-        this.code = m.code; this.slot = m.slot; this.token = m.token; this.tries = 0;
+        this.code = m.code; this.slot = m.slot; this.token = m.token; this.tries = this.lost = 0;
         write(sessionStorage, `bbcc.seat.${m.code}`, m.token);
         write(localStorage, `bbcc.seat.${m.code}`, m.token);
         this.onMessage(m);
@@ -93,7 +117,11 @@ export class Net {
         return;
       }
       if (m.t === 'echo') { const r = performance.now() - m.c; this.rtt = this.rtt ? this.rtt * 0.8 + r * 0.2 : r; return; }
-      if (m.t === 'error') { this.fail(m.error); return; }
+      if (m.t === 'error') {
+        // Mid-game, a friend's tab may only be out of reach for a moment.
+        if (DIRECT && m.error === 'not_found' && this.slot >= 0) { this.lost ||= performance.now(); if (performance.now() - this.lost < 45000) return; this.fail('ended'); return; }
+        this.fail(m.error); return;
+      }
       if (m.t === 'replaced') { this.fail('replaced'); return; }
       this.onMessage(m);
     };
@@ -102,11 +130,13 @@ export class Net {
       this.ws = null;
       if (this.slot < 0) { this.fail('unreachable'); return; }
       this.set('reconnecting');
-      this.retry = window.setTimeout(() => this.open(), Math.min(5000, 400 * 1.7 ** this.tries++));
+      this.retry = window.setTimeout(() => void this.open(), Math.min(5000, 400 * 1.7 ** this.tries++));
     };
   }
 
   private fail(e: Parameters<Net['onFail']>[0]) {
+    this.attempt++;
+    if (DIRECT) void import('./direct').then((d) => d.endNight());
     const ws = this.ws;
     this.ws = null;
     ws?.close();

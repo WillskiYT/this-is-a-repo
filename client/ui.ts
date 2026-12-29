@@ -1,6 +1,7 @@
 import { LINE } from '../shared/config';
 import type { Task } from '../shared/line';
 import { cleanCode, type JoinError, type PeerInfo } from '../shared/protocol';
+import { DIRECT } from './net';
 import { TownMap, type MapMarkers } from './map';
 import { onSettings, setGraphics, setPreset, setSetting, settings, type Graphics, type Quality } from './settings';
 
@@ -19,7 +20,8 @@ const ERRORS: Record<JoinError | 'unreachable' | 'replaced', string> = {
   full: 'That warehouse already has two people on shift.',
   busy: 'Too many warehouses are open. Try again in a bit.',
   bad_request: 'That code did not work. Codes are four letters.',
-  unreachable: 'Could not reach the game server. Is it still running?',
+  unreachable: DIRECT ? 'Could not connect. Check your internet and try again. Some school and work networks block it.' : 'Could not reach the game server. Is it still running?',
+  ended: 'The night is over: your friend closed the game.',
   replaced: 'You opened this shift in another tab, so this one clocked out.',
 };
 
@@ -64,6 +66,7 @@ export class Ui {
   private seen = { hint: '', drive: '', job: '', fps: '', todo: '', meter: '' };
 
   constructor() {
+    if (DIRECT) write($('invitebox').querySelector('.note')!, 'Your friend opens the link, or picks Join a friend and types the code. The night runs in this tab, so keep it open.');
     const name = $<HTMLInputElement>('name'), code = $<HTMLInputElement>('code');
     name.value = settings.name;
     code.value = cleanCode(new URLSearchParams(location.search).get('room'));
@@ -214,7 +217,7 @@ export class Ui {
     clearTimeout(Number(el.dataset.timer)); el.dataset.timer = String(window.setTimeout(() => write(el, was), 1800));
   }
   private async copy() {
-    const url = `${PUBLIC ?? location.origin}/?room=${$('roomcode').textContent}`;
+    const url = `${PUBLIC ? PUBLIC + '/' : location.origin + location.pathname}?room=${$('roomcode').textContent}`;
     let ok = false;
     try { await navigator.clipboard.writeText(url); ok = true; } catch { /* shown below */ }
     this.say($('copy'), ok ? 'Copied' : 'Read out the code');

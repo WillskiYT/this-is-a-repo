@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { NET } from '../shared/config';
-import { parseClientMsg, type ServerMsg } from '../shared/protocol';
-import { Rooms, type Link, type Room } from './rooms';
+import type { ServerMsg } from '../shared/protocol';
+import { Rooms, type Link } from './rooms';
+import { Session } from './session';
 
 const PORT = Number(process.env.PORT) || NET.port;
 /** Testing aid: adds this much delay in each direction. */
@@ -47,7 +48,7 @@ const rooms = new Rooms();
 const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: NET.maxMessageBytes });
 
 wss.on('connection', (ws: WebSocket) => {
-  let room: Room | null = null, slot = -1, badJoins = 0, count = 0, windowStart = Date.now(), heard = Date.now();
+  let heard = Date.now();
   const later = (f: () => void) => { if (LAG) setTimeout(f, LAG); else f(); };
   const link: Link = {
     send(m: ServerMsg) {
@@ -55,7 +56,7 @@ wss.on('connection', (ws: WebSocket) => {
       later(() => { if (ws.readyState === ws.OPEN) ws.send(text); });
     },
     close() { later(() => ws.close()); },
-  };
+  }, session = new Session(rooms, link);
 
   const beat = setInterval(() => {
     if (Date.now() - heard > NET.timeoutMs) ws.terminate(); else ws.ping();
@@ -64,33 +65,14 @@ wss.on('connection', (ws: WebSocket) => {
   ws.on('error', () => ws.terminate());
   ws.on('close', () => {
     clearInterval(beat);
-    room?.drop(slot, link);
-    room = null;
+    session.gone();
   });
 
   ws.on('message', (data, binary) => {
-    const now = heard = Date.now();
-    if (now - windowStart > 1000) { windowStart = now; count = 0; }
-    if (binary || ++count > NET.maxMessagesPerSecond) return;
-    const m = parseClientMsg(data.toString());
-    if (m) later(() => handle(m));
+    heard = Date.now();
+    const m = binary ? null : session.read(data.toString());
+    if (m) later(() => { if (ws.readyState === ws.OPEN) session.handle(m); });
   });
-
-  function handle(m: NonNullable<ReturnType<typeof parseClientMsg>>) {
-    if (ws.readyState !== ws.OPEN) return;
-    if (m.t === 'create' || m.t === 'join') {
-      if (room) return;
-      const r = m.t === 'create' ? rooms.create(m.solo) : rooms.map.get(m.code);
-      const got = !r ? (m.t === 'create' ? 'busy' : 'not_found')
-        : r.add(link, m.name, m.t === 'join' ? m.token : undefined, m.t === 'join' && !!m.takeover);
-      if (typeof got === 'number') { room = r!; slot = got; return; }
-      link.send({ t: 'error', error: got });
-      if (++badJoins >= NET.maxBadJoins) link.close();
-      return;
-    }
-    if (m.t === 'leave') { room?.drop(slot, link); room = null; return; }
-    room?.handle(slot, m);
-  }
 });
 
 let last = Date.now();

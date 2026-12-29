@@ -14,8 +14,10 @@
     "start": "npm run -s bundle && node play.mjs --solo",
     "online": "npm run -s bundle && node play.mjs",
     "pack": "npm run -s build && node tools/pack.mjs",
+    "pages": "tsc && vite build --mode pages --logLevel warn",
     "server": "tsx server/index.ts",
     "test": "tsc && vitest run",
+    "test:pages": "tsx tests/pages.e2e.ts",
     "test:game": "tsx tests/game.e2e.ts && tsx tests/van.e2e.ts && tsx tests/line.e2e.ts && tsx tests/line-alone.e2e.ts"
   },
   "dependencies": {
@@ -34,6 +36,8 @@
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "meshoptimizer": "^1.3.0",
+    "peer": "^1.0.2",
+    "peerjs": "^1.5.5",
     "sharp": "^0.35.6",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
