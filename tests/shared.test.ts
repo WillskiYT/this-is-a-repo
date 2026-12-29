@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIR, SPAWNS, VENT_SWITCH } from '../shared/config';
+import { AIR, BOXES, DOOR_BUTTONS, JOB, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
 import { SnapshotBuffer, wrapAngle } from '../shared/interp';
-import { pack, parseClientMsg, unpack, type PlayerState, type ServerMsg } from '../shared/protocol';
+import { FLAG, pack, parseClientMsg, SIM_LENGTH, SIM_VAN, unpack, type Placement, type PlayerState, type ServerMsg } from '../shared/protocol';
+import { homeOf, startFrame } from '../shared/start';
+import { ADDRESSES, buildings, CURB, EW_ROADS, LIMITS, NS_ROADS, ROAD_W, TOWN } from '../shared/town';
 import { Room, Rooms, type Link } from '../server/rooms';
 
 const state = (o: Partial<PlayerState> = {}): PlayerState => ({ t: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, flags: 0, ...o });
@@ -17,6 +19,8 @@ describe('messages from players', () => {
     ['too few numbers', '{"t":"s","s":[1,2,3]}'], ['text in a position', '{"t":"s","s":[0,"1",0,0,0,0,0,0,0]}'],
     ['outside the map', '{"t":"s","s":[0,500,0,0,0,0,0,0,0]}'], ['too fast', '{"t":"s","s":[0,0,0,0,0,0,99,0,0]}'],
     ['unknown emote', '{"t":"emote","e":"floss"}'], ['a mark in space', '{"t":"mark","p":[0,900,0]}'], ['fans maybe', '{"t":"fans","on":"yes"}'],
+    ['a seat that does not exist', '{"t":"seat","seat":7}'], ['a box that does not exist', '{"t":"grab","id":99}'], ['a box thrown into orbit', '{"t":"drop","at":[0,0,1,0,0,900,0]}'],
+    ['half a physics frame', '{"t":"sim","f":[1,2,3]}'], ['a made-up van order', '{"t":"van","do":"fly"}'],
   ])('refuses %s', (_n, raw) => expect(parseClientMsg(raw)).toBeNull());
   it('cleans names and codes', () => {
     expect(parseClientMsg('{"t":"join","code":" ab-cd ","name":"<b>Walt</b>   W."}')).toMatchObject({ code: 'ABCD', name: 'bWaltb W.' });
@@ -129,5 +133,96 @@ describe('rooms', () => {
     expect(codes.size).toBe(40); for (const c of codes) expect(c).toMatch(/^[A-Z]{4}$/);
     vi.advanceTimersByTime(31 * 60_000); all.sweep(); expect(all.map.size).toBe(0);
     vi.useRealTimers();
+  });
+});
+
+describe('the van, the boxes and the job', () => {
+  const link = () => { const got: ServerMsg[] = []; return { got, send(m: ServerMsg) { got.push(structuredClone(m)); }, close() {} }; };
+  const last = (l: ReturnType<typeof link>, t: string) => l.got.filter((m) => m.t === t).at(-1);
+  const count = (l: ReturnType<typeof link>, t: string) => l.got.filter((m) => m.t === t).length;
+  const at = (r: Room, slot: number, x: number, z: number) => r.handle(slot, { t: 's', s: pack(state({ x, z })) });
+  const frame = (box?: [number, number, number, number]) => { const f = startFrame(); f[0] = 1; if (box) f.splice(SIM_VAN + box[0] * 7, 3, box[1], box[2], box[3]); return f; };
+  const pair = (random = () => 0) => { const r = new Room('ABCD', false, random), a = link(), b = link(); r.add(a, 'A', undefined, false); r.add(b, 'B', undefined, false); return { r, a, b }; };
+  const DRIVER = [VAN.home.x + VAN.doors[0].z, 1.6] as const, OTHER = [VAN.home.x + VAN.doors[1].z, -1.6] as const;
+
+  it('starts with a frame of the right length', () => expect(startFrame()).toHaveLength(SIM_LENGTH));
+  it('lets one person into each seat, from close by, and gives the driver the physics', () => {
+    const { r } = pair();
+    r.handle(1, { t: 'seat', seat: 0 }); expect(r.world.seats).toEqual([-1, -1]);
+    at(r, 1, ...DRIVER); r.handle(1, { t: 'seat', seat: 0 }); expect(r.world).toMatchObject({ seats: [1, -1], host: 1 });
+    at(r, 0, ...DRIVER); r.handle(0, { t: 'seat', seat: 0 }); expect(r.world.seats).toEqual([1, -1]);
+    at(r, 0, ...OTHER); r.handle(0, { t: 'seat', seat: 1 }); expect(r.world.seats).toEqual([1, 0]);
+    r.handle(1, { t: 'seat', seat: -1 }); expect(r.world).toMatchObject({ seats: [-1, 0], host: 1 });
+  });
+  it('frees the seat, drops the box and hands over the physics when someone disconnects', () => {
+    const { r, a, b } = pair();
+    at(r, 1, BOXES.home[0].x - 1, BOXES.home[0].z); r.handle(1, { t: 'grab', id: 1 }); expect(r.world.held[1]).toBe(1);
+    r.drop(1, b); expect(r.world.held[1]).toBe(-1); expect(last(a, 'put')).toMatchObject({ boxes: [[1, BOXES.home[0].x - 1, 0.8, BOXES.home[0].z, 0, 0, 0]] });
+    r.add(b, 'B', undefined, false); at(r, 1, ...DRIVER); r.handle(1, { t: 'seat', seat: 0 }); expect(r.world.host).toBe(1);
+    r.drop(1, b); expect(r.world).toMatchObject({ host: 0, seats: [-1, -1], paused: true });
+  });
+  it('gives a box to one pair of hands at a time', () => {
+    const { r } = pair(), h = BOXES.home[0];
+    r.handle(0, { t: 'grab', id: 0 }); expect(r.world.held[0]).toBe(-1);                       // too far
+    at(r, 0, h.x - 1, h.z); at(r, 1, h.x - 1, h.z);
+    r.handle(0, { t: 'grab', id: 0 }); r.handle(1, { t: 'grab', id: 0 }); r.handle(0, { t: 'grab', id: 1 });
+    expect(r.world.held.slice(0, 2)).toEqual([0, -1]);
+    const drop: Placement = [0, h.x, 1, h.z, 0, 0, 5]; r.handle(1, { t: 'drop', at: drop }); expect(r.world.held[0]).toBe(0);
+    r.handle(0, { t: 'drop', at: drop }); expect(r.world.held[0]).toBe(-1);
+  });
+  it('believes physics only from the player who runs it, and passes it on', () => {
+    const { r, a, b } = pair();
+    r.handle(1, { t: 'sim', f: frame() }); expect(count(a, 'sim')).toBe(0);
+    r.handle(0, { t: 'sim', f: frame() }); expect(count(b, 'sim')).toBe(1); expect(count(a, 'sim')).toBe(0);
+  });
+  it('counts each delivered box once and then picks another address', () => {
+    const { r, a } = pair(), to = ADDRESSES[r.world.job.to], on: [number, number, number] = [to.x, CURB + 0.24, to.z];
+    r.handle(0, { t: 'sim', f: frame([0, ...on]) }); r.handle(0, { t: 'sim', f: frame([0, ...on]) });
+    expect(r.world.job).toMatchObject({ done: 1, total: 1 });
+    expect(last(a, 'put')).toMatchObject({ boxes: [homeOf(0)] });
+    r.handle(0, { t: 'sim', f: frame() }); expect(r.world.job.done).toBe(1);
+    r.handle(0, { t: 'sim', f: frame([1, ...on]) });
+    expect(JOB.boxes).toBe(2); expect(r.world.job).toMatchObject({ done: 0, total: 2 }); expect(ADDRESSES[r.world.job.to]).not.toBe(to);
+    expect(last(a, 'delivered')).toMatchObject({ finished: true });
+  });
+  it('works the roller door only from its buttons, and the back doors from the back', () => {
+    const { r } = pair();
+    r.handle(0, { t: 'door', on: true }); r.handle(0, { t: 'van', do: 'back' }); expect(r.world).toMatchObject({ door: false, back: false });
+    at(r, 0, DOOR_BUTTONS[0].x + 1, DOOR_BUTTONS[0].z); r.handle(0, { t: 'door', on: true }); expect(r.world.door).toBe(true);
+    at(r, 0, VAN.home.x + VAN.back.z + 1, 0); r.handle(0, { t: 'van', do: 'back' }); expect(r.world.back).toBe(true);
+  });
+  it('measures from the van for someone riding in it', () => {
+    const { r } = pair();
+    r.handle(0, { t: 's', s: pack(state({ x: 0, y: 0.64, z: 2.2, flags: FLAG.aboard })) });
+    r.handle(0, { t: 'van', do: 'back' }); expect(r.world.back).toBe(true);
+    r.handle(0, { t: 's', s: pack(state({ x: 90, z: 2, flags: FLAG.aboard })) }); expect(r.slots[0].last![1]).toBe(0);
+  });
+  it('keeps solo rooms to yourself, really pauses them, and opens them on request', () => {
+    const r = new Room('ABCD', true), a = link(), b = link();
+    r.add(a, 'A', undefined, false); expect(r.add(b, 'B', undefined, false)).toBe('full');
+    r.handle(0, { t: 'pause', on: true }); expect(r.world.paused).toBe(true);
+    r.world.fans = false; r.tick(5); expect(r.world.air).toBe(1);
+    r.handle(0, { t: 'pause', on: false }); expect(r.world.paused).toBe(false);
+    r.handle(0, { t: 'open' }); expect(r.add(b, 'B', undefined, false)).toBe(1);
+    r.handle(0, { t: 'pause', on: true }); expect(r.world.paused).toBe(false);                  // two players: menus do not stop the night
+  });
+});
+
+describe('the town', () => {
+  it('has ten different addresses, each with a clear way to the door', () => {
+    expect(new Set(ADDRESSES.map((a) => a.label)).size).toBe(10);
+    for (const a of ADDRESSES) {
+      for (const b of buildings) expect(Math.abs(a.x - b.x) < b.w / 2 + 0.3 && Math.abs(a.z - b.z) < b.d / 2 + 0.3, `${a.label} is inside building ${b.id}`).toBe(false);
+      const inX = a.x > TOWN.x0 && a.x < TOWN.x1, inZ = a.z > TOWN.z0 && a.z < TOWN.z1;
+      const to = [...NS_ROADS.map((r) => (inZ ? Math.abs(r.x - a.x) : 99)), ...EW_ROADS.map((r) => (inX ? Math.abs(r.z - a.z) : 99))];
+      expect(Math.min(...to)).toBeGreaterThan(ROAD_W / 2); expect(Math.min(...to)).toBeLessThan(ROAD_W);
+    }
+  });
+  it('keeps buildings off the roads and inside the map', () => {
+    for (const b of buildings) {
+      expect(b.x - b.w / 2).toBeGreaterThan(LIMITS.x0 - 2); expect(b.x + b.w / 2).toBeLessThan(LIMITS.x1 + 2);
+      for (const r of NS_ROADS) if (Math.abs(b.z) < 66) expect(Math.abs(b.x - r.x)).toBeGreaterThanOrEqual(b.w / 2 + ROAD_W / 2);
+      for (const r of EW_ROADS) if (b.x < -36.5 && b.x > -147) expect(Math.abs(b.z - r.z)).toBeGreaterThanOrEqual(b.d / 2 + ROAD_W / 2);
+    }
   });
 });

@@ -1,0 +1,64 @@
+/**
+ * Shared by the browser play tests: `npm run build && npm run test:game`
+ * Needs Playwright (`npx playwright install chromium` once, if it is not already on the machine).
+ * LAG_MS adds that much delay each way; the default of 50 is a 100 ms round trip.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdirSync } from 'node:fs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright') as { chromium: { launch(o: object): Promise<any> } };
+export const OUT = 'test-results', LAG = process.env.LAG_MS ?? '50';
+mkdirSync(OUT, { recursive: true });
+
+export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const until = async (p: any, expr: string, ms = 15000) => { try { await p.waitForFunction(expr, null, { timeout: ms, polling: 50 }); return true; } catch { return false; } };
+export const click = (p: any, sel: string) => p.evaluate((s: string) => (document.querySelector(s) as HTMLElement).click(), sel);
+export const free = (p: any) => p.evaluate('__game.input.forced = true');      // play without capturing the mouse
+export const text = (p: any, sel: string) => p.evaluate((s: string) => document.querySelector(s)!.textContent, sel);
+export const fill = (p: any, sel: string, v: string) => p.evaluate((a: string[]) => { (document.querySelector(a[0]) as HTMLInputElement).value = a[1]; }, [sel, v]);
+export const at = (p: any) => p.evaluate(() => ({ ...(window as any).__game.body.pos }));
+export const place = (p: any, x: number, z: number, yaw: number, pitch = 0) => p.evaluate((v: number[]) => {
+  const g = (window as any).__game; g.body.place(v[0], 0.02, v[1]); g.me.prev.copy(g.body.pos); g.me.aboard = false; g.me.yaw = v[2]; g.me.pitch = v[3];
+}, [x, z, yaw, pitch]);
+
+/** Starts a server and a browser, runs the test, and always cleans up. */
+export async function play(name: string, test: (t: { url: string; browser: any; server: { stop(): void; start(): Promise<void> }; problems: string[]; open: (who: string, context: any, link?: string) => Promise<any>; ready: (p: any) => Promise<void>; check: (name: string, ok: unknown, extra?: unknown) => void }) => Promise<void>) {
+  const port = 2300 + Math.floor(Math.random() * 6000), url = `http://localhost:${port}/`, problems: string[] = [];
+  let failed = 0, proc: ChildProcess | null = null;
+  const check = (what: string, ok: unknown, extra: unknown = '') => { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${extra === '' ? '' : `  (${typeof extra === 'string' ? extra : JSON.stringify(extra)})`}`); };
+  const server = {
+    async start() {
+      proc = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], { env: { ...process.env, PORT: String(port), LAG_MS: LAG }, stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise((r) => proc!.stdout!.once('data', r));
+    },
+    stop() { proc?.kill(); },
+  };
+  /** Everything runs as normal, but only one frame every 4 s is drawn: without a graphics card, drawing starves the rest. */
+  const ready = async (p: any) => {
+    await p.waitForFunction('window.__game', null, { timeout: 90000, polling: 100 });
+    await p.evaluate(() => { const v = (window as any).__game.view, draw = v.render.bind(v); let last = 0; v.render = (...x: unknown[]) => { if (performance.now() - last > 4000) { draw(...x); last = performance.now(); } }; });
+  };
+  let browser: any;
+  try {
+    await server.start();
+    browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+    const open = async (who: string, context: any, link = url) => {
+      const p = await context.newPage();
+      // Tiny and low quality: machines without a graphics card draw this very slowly.
+      await p.setViewportSize({ width: 256, height: 144 });
+      await p.addInitScript(() => { if (!localStorage.getItem('bbcc.settings')) localStorage.setItem('bbcc.settings', JSON.stringify({ quality: 'low' })); });
+      await p.addInitScript('window.__name = (f) => f');       // the TypeScript runner wraps named functions with this
+      p.on('pageerror', (e: Error) => problems.push(`${who}: ${e.message}`));
+      p.on('console', (m: any) => { if (m.type() === 'error' && !/WebSocket|ERR_CONNECTION/.test(m.text())) problems.push(`${who}: ${m.text()}`); });
+      await p.goto(link);
+      await ready(p);
+      return p;
+    };
+    await test({ url, browser, server, problems, open, ready, check });
+    check('no errors in any browser', problems.length === 0, problems.slice(0, 5));
+  } catch (e) { failed++; console.error(e); } finally { await browser?.close(); server.stop(); }
+  console.log(failed ? `\n${name}: ${failed} FAILED` : `\n${name}: all good`);
+  process.exit(failed ? 1 : 0);
+}

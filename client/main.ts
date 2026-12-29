@@ -1,62 +1,99 @@
 import * as THREE from 'three';
 import './style.css';
-import { NET, PLAYER, SHIFT, SPAWNS, VENT_SWITCH } from '../shared/config';
-import { SnapshotBuffer } from '../shared/interp';
+import { BOXES, DOOR, DOOR_BUTTONS, NET, PLAYER, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
+import { SnapshotBuffer, wrapAngle } from '../shared/interp';
 import { FLAG, unpack, type Emote, type PeerInfo, type PlayerState, type ServerMsg, type WorldState } from '../shared/protocol';
+import { ADDRESSES } from '../shared/town';
+import { startFrame } from '../shared/start';
 import { loadAssets } from './assets';
 import { Sound } from './audio';
-import { Avatar, damp, FirstPersonArms } from './avatar';
+import { Avatar, CARRY, damp, FirstPersonArms, type Ride } from './avatar';
 import { Input, type Action } from './input';
 import { Net } from './net';
-import { Physics, type Body } from './physics';
-import { Renderer } from './render';
-import { onSettings, setSetting, settings } from './settings';
+import { GROUP, Physics, type Body } from './physics';
+import { HANDS, Renderer } from './render';
+import { onSettings, setPreset, settings } from './settings';
+import { Sim } from './sim';
 import { PUBLIC, Ui } from './ui';
+import { BoxViews, RollerDoor, VanView } from './van';
 import type { Pusher } from './world/curtain';
+import { Town } from './world/town';
 import { Warehouse } from './world/warehouse';
 
 const STEP = 1 / 60;
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const ui = new Ui(), net = new Net(), input = new Input(canvas);
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+/** Inside the warehouse walls? */
+const indoors = (p: { x: number; z: number }) => p.x > DOOR.x - 0.15 && Math.abs(p.z) < 9.3;
 
 async function boot() {
   const [assets, physics] = await Promise.all([loadAssets((k) => ui.progress(k)), Physics.create(), document.fonts.load('700 40px "Barlow Condensed"'), document.fonts.load('400 24px "Courier Prime"')]);
-  const house = new Warehouse(assets, physics), view = new Renderer(canvas, house.scene), camera = view.camera;
+  const house = new Warehouse(assets, physics), town = new Town(assets, physics), view = new Renderer(canvas), camera = view.camera;
+  const van = new VanView(assets), boxes = new BoxViews(assets), door = new RollerDoor(assets, physics, house.scene, town.scene);
+  const sim = new Sim(physics, startFrame());
   const sound = new Sound({ fans: house.fanSpots, vat: house.vatSpot, clock: house.clockSpot, curtains: house.curtains.map((c) => c.mesh.position) });
+  town.scene.add(van.beam, van.beam.target);
+  town.scene.traverse((o) => { if ((o as THREE.Light).isLight) o.layers.enable(HANDS); });
+  /** Puts something in the world it stands in, so the right lamps light it. */
+  const place = (o: THREE.Object3D, inside: boolean) => { const s = inside ? house.scene : town.scene; if (o.parent !== s) s.add(o); };
 
-  const applySettings = () => { view.setFov(settings.fov); sound.setVolume(settings.volume); };
-  let quality = settings.quality;
-  onSettings(() => {
-    applySettings();
-    if (settings.quality !== quality) { quality = settings.quality; house.setQuality(quality); view.setQuality(quality); }
-  });
-  house.setQuality(quality); view.setQuality(quality); applySettings();
+  const applySettings = () => {
+    view.setFov(settings.fov); sound.setVolume(settings.volume);
+    house.setGraphics(settings); town.setGraphics(settings); view.setGraphics(settings);
+  };
+  onSettings(applySettings);
+  applySettings();
 
   // ---- me ----
   const body: Body = physics.body(SPAWNS[0].x, 0, SPAWNS[0].z);
   const shadowSelf = new Avatar(assets.worker, true), arms = new FirstPersonArms(assets.worker);
-  house.scene.add(shadowSelf.root, camera);
   camera.add(arms.root);
+  arms.root.add(boxes.mine);
+  boxes.mine.position.set(0, -0.52, -0.72);
   camera.rotation.order = 'YXZ';
-  const me = { yaw: 0, pitch: 0, maskOn: true, mask: 1, fog: 0, effort: 0, eye: PLAYER.eye, dip: 0, phase: 0, prev: { x: 0, y: 0, z: 0 }, bob: 0 };
+  const me = {
+    /** Turned with the mouse. In a seat it is measured from the front of the van. */
+    yaw: 0, pitch: 0, maskOn: true, mask: 1, fog: 0, effort: 0, eye: PLAYER.eye, dip: 0, phase: 0, prev: V(), bob: 0, lift: 0, side: 0,
+    /** Carried along by the van. */
+    aboard: false, local: V(), localPrev: V(),
+    /** A box we let go of, while the server still says we hold it. */
+    letGo: -1, charge: 0, charging: false, map: false,
+  };
 
   // ---- the other one ----
   const other = {
     avatar: new Avatar(assets.worker), buf: new SnapshotBuffer(NET.interpDelayMs, NET.maxExtrapolateMs), info: null as PeerInfo | null,
-    state: null as PlayerState | null, tag: ui.tag('name'), wasAir: false, head: new THREE.Vector3(),
+    state: null as PlayerState | null, tag: ui.tag('name'), wasAir: false, head: V(), aboard: false, carrier: new THREE.Group(),
+    /** Where they are in the world, also when they ride along. */
+    at: V(), yaw: 0,
   };
   other.avatar.root.visible = false;
-  house.scene.add(other.avatar.root);
-  other.avatar.onStep = (v) => { if (other.state && other.avatar.root.visible) sound.step(v, other.state); };
+  other.carrier.add(other.avatar.root);
+  other.avatar.onStep = (v) => { if (other.state && other.avatar.root.visible) sound.step(v, other.at); };
+  const mineCarrier = new THREE.Group();
+  mineCarrier.add(shadowSelf.root);
+  place(other.carrier, true); place(mineCarrier, true); place(van.root, true); place(camera, true);
+  boxes.boxes.forEach((b) => place(b, true));
 
-  let world: WorldState = { fans: true, air: 1, paused: false, minutes: SHIFT.startMinutes };
-  let peers: PeerInfo[] = [], inGame = false, sendT = 0;
-  const marks = [0, 1].map(() => ({ el: ui.tag('mark'), pos: new THREE.Vector3(), until: 0 }));
+  let world: WorldState = {
+    fans: true, air: 1, paused: false, minutes: 133, solo: false, door: false, back: false, lights: false, host: 0, seats: [-1, -1],
+    held: BOXES.home.map(() => -1), job: { to: 0, done: 0, need: 1, total: 0 },
+  };
+  let peers: PeerInfo[] = [], inGame = false, sendT = 0, simT = 0, horn = -1;
+  const marks = [0, 1].map(() => ({ el: ui.tag('mark'), pos: V(), until: 0 }));
+  const seatOf = (slot: number) => (slot < 0 ? -1 : world.seats.indexOf(slot));
+  const mySeat = () => (inGame ? seatOf(net.slot) : -1);
+  const holding = () => { const id = inGame ? world.held.indexOf(net.slot) : -1; return id === me.letGo ? -1 : id; };
+  const vanYaw = () => Sim.yaw(sim.view.van.quat);
+  /** The van's speed at a point on it, turning included. */
+  const vanSpeedAt = () => V(sim.velocity.x, sim.velocity.y, sim.velocity.z);
 
   const spawn = (slot: number, last: PlayerState | null) => {
     const s = SPAWNS[slot] ?? SPAWNS[0];
+    if (last && last.flags & FLAG.aboard) last = null;
     body.place(last?.x ?? s.x, (last?.y ?? s.y) + 0.02, last?.z ?? s.z);
-    me.prev = { ...body.pos };
+    me.prev.copy(body.pos as THREE.Vector3); me.aboard = false;
     me.yaw = last?.yaw ?? s.yaw; me.pitch = last?.pitch ?? 0;
     me.maskOn = !((last?.flags ?? 0) & FLAG.maskOff); me.mask = me.maskOn ? 1 : 0;
   };
@@ -68,86 +105,232 @@ async function boot() {
     if (now?.connected && !was?.connected) { other.buf.clear(); ui.notice(`${now.name} ${was ? 'is back' : 'clocked in'}`); sound.notify(true); }
     if (was?.connected && !now?.connected) { ui.notice(`${was.name} dropped. The night is paused.`, 5); sound.notify(false); }
     if (!now?.connected) { other.buf.clear(); other.avatar.root.visible = false; other.state = null; }
-    ui.room(net.code, peers, net.slot);
+    ui.room(net.code, peers, net.slot, world.solo);
+  };
+  const friend = () => other.info?.name ?? 'Your friend';
+
+  /** Getting out: the first free spot around the van. */
+  const stepOut = (seat: number) => {
+    const s = seat === 1 ? 1 : -1, at = sim.now, speed = sim.velocity.length(), middle = sim.toWorld(V(0, 1.2, 0), at);
+    for (const l of [V(s * 1.45, 0, -0.7), V(-s * 1.45, 0, -0.7), V(s * 1.45, 0, 1.2), V(-s * 1.45, 0, 1.2), V(0, 0, 3.6), V(0, 0, -3.6)]) {
+      const p = sim.toWorld(l, at), to = V(p.x - middle.x, 0, p.z - middle.z), d = to.length();
+      if (physics.ray(middle, to.divideScalar(d || 1), d + 0.3, undefined, GROUP.ground) !== null) continue;
+      const from = V(p.x, Math.max(p.y, at.pos.y) + 1.6, p.z), down = physics.ray(from, V(0, -1, 0), 5, undefined, GROUP.ground);
+      if (down === null || !physics.free(p.x, from.y - down, p.z, body.collider)) continue;
+      body.place(p.x, from.y - down + 0.02, p.z);
+      if (speed > 3) { body.shove(sim.velocity.x * 0.85, 2.2, sim.velocity.z * 0.85); sound.land(0.8); }
+      return;
+    }
+    body.place(at.pos.x, at.pos.y + 2.7, at.pos.z);
+  };
+  /** Follows seat changes, whoever asked for them. */
+  const seatChanged = (was: number, now: number) => {
+    if (was === now) return;
+    if (now >= 0) {
+      if (was < 0) { me.yaw = 0; me.pitch = -0.08; sound.clunk(sim.now.pos, true); }
+      body.solid = false; me.aboard = false;
+    } else {
+      body.solid = true;
+      me.yaw = wrapAngle(me.yaw + Sim.yaw(sim.now.quat));
+      stepOut(was); me.prev.copy(body.pos as THREE.Vector3);
+      sound.clunk(sim.now.pos, true);
+      me.map = false;
+    }
+  };
+  const setWorld = (w: WorldState, by?: number) => {
+    const old = world, seat = mySeat(), them = by !== undefined && by !== net.slot;
+    world = w;
+    if (w.held.indexOf(net.slot) !== me.letGo) me.letGo = -1;
+    if (inGame) {
+      if (w.fans !== old.fans) { sound.lever(VENT_SWITCH); if (them) ui.notice(`${friend()} switched the fans ${w.fans ? 'on' : 'off'}`); }
+      if (w.door !== old.door) { sound.button(DOOR_BUTTONS[indoors(body.pos) ? 0 : 1]); if (them) ui.notice(`${friend()} is ${w.door ? 'opening' : 'closing'} the roller door`); }
+      if (w.back !== old.back) sound.clunk(sim.toWorld(VAN.back), !w.back);
+      if (w.lights !== old.lights) sound.button(sim.now.pos);
+      const s = other.info?.slot ?? -1, a = old.seats.indexOf(s), b = w.seats.indexOf(s);
+      if (s >= 0 && a !== b) { sound.clunk(sim.now.pos, true); if (b === 0) ui.notice(`${friend()} is driving`); }
+      w.held.forEach((h, i) => { if ((h >= 0) !== (old.held[i] >= 0)) sound.box(0.2, sim.boxAt(i)); });
+      if (old.solo && !w.solo) ui.room(net.code, peers, net.slot, false);
+    }
+    seatChanged(seat, mySeat());
+    sim.setHeld(w.held); sim.setBack(w.back); sim.setHost(net.slot < 0 || w.host === net.slot);
+    if (w.seats[0] < 0) horn = -1;
+    const j = w.job;
+    ui.job(inGame ? { address: ADDRESSES[j.to].label, done: j.done, need: j.need, total: j.total } : null);
   };
 
   net.onMessage = (m: ServerMsg) => {
     switch (m.t) {
-      case 'joined':
-        world = m.world;
+      case 'joined': {
+        const fresh = !inGame;
+        inGame = true;
         // After a short drop we never left our own screen, so stay where we are.
-        if (!inGame) { spawn(m.slot, m.last ? unpack(m.last) : null); inGame = true; ui.screen('paused'); void input.lock(); }
-        else ui.notice('Back online');
-        history.replaceState(null, '', `?room=${m.code}`);
+        if (fresh) { sim.load(m.sim); door.open = m.world.door ? 1 : 0; spawn(m.slot, m.last ? unpack(m.last) : null); }
+        setWorld(m.world);
+        if (fresh) { ui.screen('paused'); void input.lock(); } else ui.notice('Back online');
+        history.replaceState(null, '', m.world.solo ? cleanUrl() : `?room=${m.code}`);
         setPeers(m.peers);
         break;
+      }
       case 'peers': setPeers(m.peers); break;
-      case 's': other.buf.push(unpack(m.s), performance.now()); break;
-      case 'emote': other.avatar.play(m.e); break;
-      case 'mark': showMark(m.slot, new THREE.Vector3(...m.p)); break;
-      case 'world':
-        if (m.world.fans !== world.fans) {
-          sound.lever({ x: VENT_SWITCH.x, y: VENT_SWITCH.y, z: VENT_SWITCH.z });
-          if (m.by !== undefined && m.by !== net.slot) ui.notice(`${other.info?.name ?? 'Your friend'} switched the fans ${m.world.fans ? 'on' : 'off'}`);
+      case 's': {
+        const s = unpack(m.s), aboard = !!(s.flags & FLAG.aboard);
+        if (aboard !== other.aboard) {                              // same spot, now measured from the van, or the other way round
+          const yaw = vanYaw();
+          other.buf.rebase((o) => {
+            const p = aboard ? sim.toLocal(o, sim.view.van) : sim.toWorld(o, sim.view.van);
+            return { ...o, x: p.x, y: p.y, z: p.z, yaw: o.yaw + (aboard ? -yaw : yaw) };
+          });
+          other.aboard = aboard;
         }
-        world = m.world;
+        other.buf.push(s, performance.now());
         break;
+      }
+      case 'sim': sim.receive(m.f, performance.now()); break;
+      case 'put': if (sim.host) sim.put(m.boxes, m.van); break;
+      case 'horn': horn = m.on ? m.slot : -1; break;
+      case 'delivered': {
+        const a = ADDRESSES[m.to].label;
+        sound.delivered(m.finished);
+        ui.notice(m.finished ? `${a} is done. The next address is on your slip` : `Delivered to ${a}`, 5);
+        break;
+      }
+      case 'emote': other.avatar.play(m.e); break;
+      case 'mark': showMark(m.slot, V(...m.p)); break;
+      case 'world': setWorld(m.world, m.by); break;
     }
   };
-  net.onFail = (e) => { inGame = false; setPeersOffline(); input.unlock(); ui.screen('clockin'); ui.fail(e); };
+  net.onFail = (e) => { stop(); input.unlock(); ui.screen('clockin'); ui.fail(e); };
   net.onStatus = (s) => {
     if (s === 'reconnecting') { ui.notice('Lost the connection. Trying again.', 60); other.avatar.root.visible = false; }
     if (s === 'online' || s === 'offline') ui.busy(false);
   };
-  const setPeersOffline = () => { peers = []; other.info = null; other.buf.clear(); other.state = null; other.avatar.root.visible = false; };
+  /** Back to the menu: an empty warehouse with everything in its place. */
+  const stop = () => {
+    inGame = false; body.solid = true; me.aboard = me.map = false; me.letGo = -1; me.charging = false; horn = -1;
+    peers = []; other.info = null; other.buf.clear(); other.state = null; other.aboard = false; other.avatar.root.visible = false;
+    world = { ...world, paused: false, door: false, back: false, lights: false, fans: true, seats: [-1, -1], held: BOXES.home.map(() => -1) };
+    sim.setHeld(world.held); sim.setBack(false); sim.setHost(true); sim.put([], undefined); sim.load(startFrame());
+    door.open = 0; ui.job(null); ui.drive(null); ui.map(false); ui.charge(0); ui.hint([]);
+  };
+  sim.setHost(true);
 
   // ---- menus ----
-  const begin = (name: string, code: string) => { sound.start(); sound.setVolume(settings.volume); ui.error(''); ui.busy(true); net.start(name, code); };
+  const cleanUrl = () => location.pathname + (PUBLIC ? `?public=${encodeURIComponent(PUBLIC)}` : '');
+  const begin = (name: string, code: string, solo = false) => { sound.start(); sound.setVolume(settings.volume); ui.error(''); ui.busy(true); net.start(name, code, solo); };
+  ui.onSolo = (n) => begin(n, '', true);
   ui.onCreate = (n) => begin(n, '');
   ui.onJoin = (n, c) => begin(n, c);
   ui.onResume = () => { sound.start(); void input.lock(); };
-  ui.onLeave = () => { net.leave(); inGame = false; setPeersOffline(); history.replaceState(null, '', location.pathname + (PUBLIC ? `?public=${encodeURIComponent(PUBLIC)}` : '')); ui.screen('clockin'); };
-  input.onLock = (locked) => { if (inGame) { ui.screen(locked ? 'playing' : 'paused'); if (locked) canvas.focus(); } };
+  ui.onInvite = () => net.send({ t: 'open' });
+  ui.onVanHome = () => net.send({ t: 'van', do: 'home' });
+  ui.onLeave = () => { net.leave(); stop(); history.replaceState(null, '', cleanUrl()); ui.screen('clockin'); };
+  input.onWaiting = (on) => { if (inGame) ui.resuming(on); };
+  input.onLock = (locked) => {
+    if (!inGame) return;
+    ui.screen(locked ? 'playing' : 'paused');
+    if (locked) canvas.focus(); else { me.charging = false; setHorn(false); }
+    if (world.solo) net.send({ t: 'pause', on: !locked });
+  };
 
   // ---- controls ----
   input.onLook = (dx, dy) => {
     const k = 0.0021 * settings.sensitivity;
     me.yaw -= dx * k;
+    if (mySeat() >= 0) me.yaw = THREE.MathUtils.clamp(me.yaw, -2.5, 2.5);
     me.pitch = THREE.MathUtils.clamp(me.pitch - dy * k * (settings.invertY ? -1 : 1), -1.5, 1.5);
     arms.look(dx, dy);
   };
-  const eyePos = new THREE.Vector3(), lookDir = new THREE.Vector3();
-  const canUseSwitch = () => {
-    const v = new THREE.Vector3(VENT_SWITCH.x, VENT_SWITCH.y, VENT_SWITCH.z).sub(eyePos);
-    return v.length() < VENT_SWITCH.reach && v.normalize().dot(lookDir) > 0.88;
+  const eyePos = V(), lookDir = V();
+  interface Use { at: { x: number; y: number; z: number }; text: string; reach: number; aim: number; run: () => void }
+  /** What E would do right now: the best thing under the crosshair. */
+  const target = (): Use | null => {
+    const seat = mySeat(), full = holding() >= 0;
+    if (seat >= 0) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => net.send({ t: 'seat', seat: -1 }) };
+    const list: Use[] = [
+      { at: VENT_SWITCH, reach: VENT_SWITCH.reach, aim: 0.88, text: world.fans ? 'Switch the fans off' : 'Switch the fans on', run: () => net.send({ t: 'fans', on: !world.fans }) },
+      { at: DOOR_BUTTONS[indoors(body.pos) ? 0 : 1], reach: VAN.reach, aim: 0.88, text: world.door ? 'Close the roller door' : 'Open the roller door', run: () => net.send({ t: 'door', on: !world.door }) },
+      { at: sim.toWorld(VAN.back, sim.view.van), reach: VAN.reach, aim: 0.8, text: world.back ? 'Close the back doors' : 'Open the back doors', run: () => net.send({ t: 'van', do: 'back' }) },
+    ];
+    if (!full && !me.aboard) {
+      const side = sim.toLocal(body.pos).x;
+      VAN.doors.forEach((d, i) => { if (world.seats[i] < 0 && side * d.x > 0) list.push({ at: sim.toWorld(d, sim.view.van), reach: VAN.reach, aim: 0.7, text: i ? 'Get in as co-driver' : 'Drive the van', run: () => net.send({ t: 'seat', seat: i }) }); });
+      if (sim.upright < 0.6 && sim.now.pos.distanceTo(eyePos) < 4.5) list.push({ at: sim.toWorld(V(0, 1, 0), sim.view.van), reach: 4.5, aim: 0.5, text: 'Put the van back on its wheels', run: () => net.send({ t: 'van', do: 'flip' }) });
+    }
+    let best: Use | null = null, score = 0;
+    for (const u of list) {
+      const v = V(u.at.x, u.at.y, u.at.z).sub(eyePos), d = v.length(), a = v.normalize().dot(lookDir);
+      if (d < u.reach && a > u.aim && a - d * 0.08 > score) { score = a - d * 0.08; best = u; }
+    }
+    if (!full) {
+      const b = sim.aim(eyePos, lookDir, BOXES.reach), wall = physics.ray(eyePos, lookDir, BOXES.reach, body.collider, GROUP.sight);
+      if (b && (wall === null || wall > b.dist - 0.05)) best = { at: eyePos, text: 'Pick up the box', reach: 9, aim: -1, run: () => net.send({ t: 'grab', id: b.id }) };
+    }
+    return best;
+  };
+  /** Lets go of the box, with a push of `power` metres per second. */
+  const release = (power: number) => {
+    const id = holding();
+    if (id < 0) return;
+    const flat = V(lookDir.x, 0, lookDir.z).normalize(), dir = power ? lookDir : flat, want = power ? 0.75 : 0.85;
+    const start = eyePos.clone(); start.y -= power ? 0.25 : 0.55;
+    const wall = physics.ray(start, dir, want + 0.4, body.collider, GROUP.sight), p = start.addScaledVector(dir, wall === null ? want : Math.max(0, wall - 0.4));
+    p.y = Math.max(p.y, body.pos.y + BOXES.size.y / 2 + 0.03);
+    const v = V(body.vel.x, 0, body.vel.z).add(me.aboard ? vanSpeedAt() : V()).addScaledVector(dir, power);
+    v.y += power ? power * 0.16 : -0.1;
+    net.send({ t: 'drop', at: [id, p.x, p.y, p.z, v.x, v.y, v.z] });
+    sim.predict(id, p, v); me.letGo = id; me.charging = false; me.charge = 0;
+    if (power) sound.toss(me.charge);
+  };
+  input.onTrigger = (down) => {
+    if (!inGame) return;
+    if (down) { if (holding() >= 0) { me.charging = true; me.charge = 0; } return; }
+    if (me.charging) release(THREE.MathUtils.lerp(BOXES.throwMin, BOXES.throwMax, me.charge));
   };
   const showMark = (slot: number, p: THREE.Vector3) => {
     const k = marks[slot]; k.pos.copy(p); k.until = performance.now() + 5000;
     k.el.textContent = slot === net.slot ? '' : (other.info?.name ?? '');
     sound.ping(p);
   };
+  const setHorn = (on: boolean) => {
+    const mine = horn === net.slot;
+    if (on === mine || (on && mySeat() !== 0)) return;
+    horn = on ? net.slot : -1; net.send({ t: 'horn', on });
+  };
   const emote = (e: Emote) => { arms.play(e); shadowSelf.play(e); net.send({ t: 'emote', e }); };
   const actions: Record<Action, () => void> = {
-    interact: () => { arms.reach(); if (canUseSwitch()) net.send({ t: 'fans', on: !world.fans }); },
+    interact: () => { if (mySeat() < 0) arms.reach(); target()?.run(); },
     mask: () => { me.maskOn = !me.maskOn; sound.mask(me.maskOn); },
     ping: () => {
-      const d = physics.ray(eyePos, lookDir, 30, body.collider);
+      const seated = mySeat() >= 0, d = physics.ray(eyePos, lookDir, 60, body.collider, seated ? GROUP.ground : GROUP.sight);
       if (d === null) return;
       const p = eyePos.clone().addScaledVector(lookDir, Math.max(0, d - 0.03));
       showMark(net.slot, p);
       net.send({ t: 'mark', p: [p.x, p.y, p.z] });
     },
     wave: () => emote('wave'), point: () => emote('point'), dance: () => emote('dance'),
+    drop: () => release(0),
+    lights: () => { if (mySeat() === 0) net.send({ t: 'van', do: 'lights' }); },
+    flip: () => { if (mySeat() >= 0 || sim.now.pos.distanceTo(eyePos) < 5) net.send({ t: 'van', do: 'flip' }); },
+    map: () => {
+      if (!me.map && mySeat() === 0 && Math.abs(sim.speed) > 2) { ui.notice('Stop first. Eyes on the road.'); return; }
+      me.map = !me.map; if (!me.map) ui.map(false);
+    },
   };
-  input.onAction = (a) => { if (inGame) actions[a](); };
+  input.onAction = (a) => { if (inGame && !(world.solo && world.paused)) actions[a](); };
 
-  const myState = (): PlayerState => ({
-    t: performance.now(), x: body.pos.x, y: body.pos.y, z: body.pos.z, yaw: me.yaw, pitch: me.pitch, vx: body.vel.x, vz: body.vel.z,
-    flags: (body.crouched ? FLAG.crouch : 0) | (body.grounded ? 0 : FLAG.air) | (me.maskOn ? 0 : FLAG.maskOff),
-  });
+  const myState = (): PlayerState => {
+    const seat = mySeat(), t = performance.now(), mask = me.maskOn ? 0 : FLAG.maskOff, pitch = me.pitch;
+    if (seat >= 0) return { t, x: VAN.eyes[seat].x, y: VAN.seatFeet.y, z: VAN.seatFeet.z, yaw: me.yaw, pitch, vx: 0, vz: 0, flags: FLAG.aboard | mask };
+    const flags = (body.crouched ? FLAG.crouch : 0) | (body.grounded ? 0 : FLAG.air) | mask | (holding() >= 0 ? FLAG.carry : 0);
+    if (me.aboard) {
+      const l = sim.toLocal(body.pos), yaw = Sim.yaw(sim.now.quat), c = Math.cos(yaw), s = Math.sin(yaw), { x, z } = body.vel;
+      return { t, x: l.x, y: l.y, z: l.z, yaw: me.yaw - yaw, pitch, vx: x * c - z * s, vz: x * s + z * c, flags: flags | FLAG.aboard };
+    }
+    return { t, x: body.pos.x, y: body.pos.y, z: body.pos.z, yaw: me.yaw, pitch, vx: body.vel.x, vz: body.vel.z, flags };
+  };
 
   // ---- frame ----
-  const project = new THREE.Vector3();
+  const project = V();
   const placeTag = (el: HTMLElement, p: THREE.Vector3, show: boolean, up = 0) => {
     if (show) {
       project.copy(p); project.y += up; project.project(camera);
@@ -156,10 +339,12 @@ async function boot() {
     }
     el.style.display = show ? '' : 'none';
   };
-  let acc = 0, last = performance.now(), menuT = 0, frames = 0;
+  let acc = 0, last = performance.now(), menuT = 0, frames = 0, both = false;
   // Step the graphics down when a few seconds in a row are too slow to play.
-  const pace = { n: 0, t: 0, skip: 30 };
+  const pace = { n: 0, t: 0, skip: 30, wait: 0 }, meter = { n: 0, t: 0 };
   const watchPace = (dt: number) => {
+    meter.n++; meter.t += dt;
+    if (meter.t > 0.5) { ui.fps(settings.showFps ? Math.round(meter.n / meter.t) : null); meter.n = meter.t = 0; }
     if (!settings.autoQuality || settings.quality === 'low' || document.hidden) return;
     if (pace.skip > 0) { pace.skip--; return; }                  // loading hitches do not count
     pace.n++; pace.t += dt;
@@ -168,16 +353,88 @@ async function boot() {
     pace.n = pace.t = 0;
     if (fps > 32) return;
     pace.skip = 30;
-    setSetting('quality', settings.quality === 'high' && fps > 18 ? 'medium' : 'low');
+    setPreset(settings.quality === 'high' && fps > 18 ? 'medium' : 'low', true);
     ui.notice('Graphics lowered to keep the game smooth');
   };
 
-  const simulate = () => {
-    const mx = input.moveX, mz = input.moveZ, l = Math.hypot(mx, mz) || 1, s = Math.sin(me.yaw), c = Math.cos(me.yaw);
-    const x = mx / l, z = mz / l;
-    me.prev = { ...body.pos };
-    body.step(STEP, { x: x * c + z * s, z: -x * s + z * c, sprint: input.sprint && mz < 0, crouch: input.crouch, jump: input.jump });
+  const thumps = BOXES.home.map(() => ({ pos: V(), vel: V(), quiet: 0 }));
+  /** Listens for boxes that change speed suddenly. */
+  const listen = () => {
+    thumps.forEach((b, i) => {
+      const p = sim.boxAt(i), v = p.clone().sub(b.pos).divideScalar(STEP), hit = v.distanceTo(b.vel);
+      b.quiet -= STEP;
+      if (world.held[i] >= 0) b.quiet = 0.1;
+      if (hit > 1.6 && hit < 25 && b.quiet <= 0) { sound.box(Math.min(1, hit / 8), p); b.quiet = 0.15; }
+      b.pos.copy(p); b.vel.copy(v);
+    });
+    if (sim.impact > 2.2) { const k = Math.min(1, sim.impact / 9); sound.crash(k, sim.now.pos); if (mySeat() >= 0 || me.aboard) me.dip = Math.max(me.dip, k * 0.12); }
+    sim.impact = 0;
+  };
+  /** Standing on or in the van moves you along with it. Standing in front of it does something else. */
+  const withVan = () => {
+    const moved = V(), turned = me.aboard ? sim.ride(body.pos, moved) : null;
+    if (turned !== null) { body.shift(moved.x - body.pos.x, moved.y - body.pos.y, moved.z - body.pos.z); me.yaw += wrapAngle(turned); }
+    const l = sim.toLocal(body.pos), up = sim.upright > 0.6;
+    const on = up && (sim.inCargo({ x: body.pos.x, y: body.pos.y + 0.1, z: body.pos.z }) || (body.grounded && Math.abs(l.x) < 1 && l.z > -2.8 && l.z < 2.9 && l.y > 0.5 && l.y < 3));
+    if (on !== me.aboard) {
+      const v = vanSpeedAt(), k = on ? -1 : 1;
+      if (on || v.length() < 1.5) { body.vel.x += v.x * k; body.vel.z += v.z * k; }
+      else body.shove(body.vel.x + v.x, 0.5, body.vel.z + v.z);
+      me.aboard = on; me.localPrev.copy(sim.toLocal(me.prev));
+    }
+    if (on || l.y > 2.2 || l.y < -1.6) return;
+    const hw = 0.97 + PLAYER.radius, z0 = -2.72 - PLAYER.radius, z1 = 2.86 + PLAYER.radius;
+    if (Math.abs(l.x) >= hw || l.z <= z0 || l.z >= z1) return;
+    const outs = [[hw - l.x, 1, 0], [l.x + hw, -1, 0], [z1 - l.z, 0, 1], [l.z - z0, 0, -1]].sort((a, b) => a[0] - b[0])[0];
+    const dir = V(outs[1], 0, outs[2]).applyQuaternion(sim.now.quat).setY(0).normalize(), v = vanSpeedAt(), hit = v.dot(dir);
+    body.nudge(dir.x * outs[0], 0, dir.z * outs[0]);
+    if (hit > 1.8) {
+      body.shove(v.x * 0.75 + dir.x * 1.5, Math.min(4.5, 1.6 + hit * 0.22), v.z * 0.75 + dir.z * 1.5);
+      me.dip = 0.14; sound.crash(Math.min(0.8, hit / 14), body.pos as THREE.Vector3);
+    }
+  };
+  /** Space at the open back doors hauls you in. */
+  const canClimb = () => {
+    if (!world.back || me.aboard || sim.upright < 0.8 || mySeat() >= 0) return false;
+    const l = sim.toLocal(body.pos), d = lookDir.clone().applyQuaternion(sim.now.quat.clone().invert());
+    return Math.abs(l.x) < 1 && l.z > 2.7 && l.z < 4 && l.y < 0.6 && d.z < -0.3;
+  };
+  const climb = () => {
+    const l = sim.toLocal(body.pos);
+    for (const z of [2.2, 1.6, 1.0, 0.4]) {
+      const p = sim.toWorld(V(THREE.MathUtils.clamp(l.x, -0.5, 0.5), VAN.cargo.y0 + 0.03, z));
+      if (BOXES.home.some((_, i) => world.held[i] < 0 && sim.boxAt(i).distanceTo(V(p.x, p.y + 0.3, p.z)) < 0.62)) continue;
+      body.duck(); body.place(p.x, p.y, p.z); me.aboard = true; me.prev.copy(p); me.localPrev.copy(sim.toLocal(p)); me.eye = PLAYER.eye;
+      sound.step(3); return;
+    }
+    ui.notice('No room back there');
+  };
+
+  /** One fixed step of the world, at time `now`. */
+  const simulate = (now: number) => {
+    const seat = mySeat(), stopped = world.paused, mx = input.moveX, mz = input.moveZ;
+    sim.before(STEP, now, seat === 0 ? { steer: -mx, gas: -mz, handbrake: input.jump } : null, stopped);
+    physics.step();
+    sim.after(STEP);
+    listen();
+    const vp = sim.now.pos, under = Math.abs(vp.x - DOOR.x + 0.15) < 3.1 && Math.abs(vp.z) < 3.4;
+    const blocks = (p: { x: number; z: number }) => Math.abs(p.x - DOOR.x + 0.15) < 0.6 && Math.abs(p.z) < 2.2;
+    door.step(STEP, world.door, !under && !blocks(body.pos) && !(other.state && blocks(other.at)));
+    if (world.solo && stopped) return;
+    if (me.charging) me.charge = Math.min(1, me.charge + STEP / BOXES.chargeSeconds);
+    if (seat >= 0) { me.effort += (0 - me.effort) * STEP * 0.22; body.place(vp.x, vp.y + 0.7, vp.z); me.prev.copy(body.pos as THREE.Vector3); return; }
+
+    me.prev.copy(body.pos as THREE.Vector3); me.localPrev.copy(sim.toLocal(body.pos));
+    withVan();
+    const l = Math.hypot(mx, mz) || 1, s = Math.sin(me.yaw), c = Math.cos(me.yaw), x = mx / l, z = mz / l, full = holding() >= 0;
+    const low = me.aboard && sim.inCargo({ x: body.pos.x, y: body.pos.y + 0.1, z: body.pos.z });
+    if (input.jump && canClimb()) climb();
+    body.step(STEP, { x: x * c + z * s, z: -x * s + z * c, sprint: input.sprint && mz < 0 && !full, crouch: input.crouch || low, jump: input.jump, slow: full ? 0.88 : 1 });
+    me.local.copy(sim.toLocal(body.pos));
+    const rise = body.pos.y - me.prev.y;
+    if (body.grounded && !me.aboard && Math.abs(rise) < 0.3) me.lift -= rise;      // kerbs: let the eyes catch up
     const v = Math.hypot(body.vel.x, body.vel.z);
+    me.side = damp(me.side, v > 0.5 ? Math.abs(mx) / l : 0, 8, STEP);
     if (body.landed) { me.dip = Math.min(0.16, 0.05 + body.landed * 0.12); sound.land(body.landed); body.landed = 0; }
     if (body.grounded && v > 0.4) {
       const before = me.phase;
@@ -188,72 +445,178 @@ async function boot() {
     me.effort += (run - me.effort) * STEP * (run > me.effort ? 0.45 : 0.22);
   };
 
+  const doorway = new THREE.Box3(V(DOOR.x - 0.8, -0.1, -DOOR.halfWidth - 0.4), V(DOOR.x + 0.8, DOOR.height + 0.1, DOOR.halfWidth + 0.4)), seeing = new THREE.Frustum(), sight = new THREE.Matrix4();
+  const carried = { pos: V(), quat: new THREE.Quaternion() }, feet = V(), UP = V(0, 1, 0);
+  /** Where a box sits in front of someone standing at `p`. */
+  const inHands = (p: THREE.Vector3, yaw: number, crouch: boolean) => {
+    carried.quat.setFromAxisAngle(UP, yaw);
+    carried.pos.set(0, CARRY.y - (crouch ? 0.5 : 0), -CARRY.z).applyQuaternion(carried.quat).add(p);
+    return carried;
+  };
+  const gripAt = (steer: number): [THREE.Vector3, THREE.Vector3] => [van.grip(-1, steer, V()), van.grip(1, steer, V())];
+  const HOLD: [THREE.Vector3, THREE.Vector3] = [V(-0.27, -0.58, -0.66), V(0.27, -0.58, -0.66)];
+
   const tick = (now: number) => {
     requestAnimationFrame(tick);
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
     frames++;
     watchPace(dt);
-    if (inGame) { for (acc += dt; acc >= STEP; acc -= STEP) simulate(); } else acc = 0;
+    for (acc += dt; acc >= STEP; acc -= STEP) simulate(now - acc + STEP);      // each step at its own moment, also after a long frame
 
-    const k = acc / STEP, mine = myState(), p = body.pos, q = me.prev;
-    const x = q.x + (p.x - q.x) * k, y = q.y + (p.y - q.y) * k, z = q.z + (p.z - q.z) * k, speed = Math.hypot(mine.vx, mine.vz);
+    const k = acc / STEP, seat = mySeat(), vv = sim.view.van, myBox = holding();
+    sim.draw(k, now, dt);
+    const mine = myState(), speed = Math.hypot(mine.vx, mine.vz);
+    if (me.aboard) sim.toWorld(feet.lerpVectors(me.localPrev, me.local, k), vv, feet);
+    else feet.lerpVectors(me.prev, body.pos as THREE.Vector3, k);
 
     // Eyes.
     me.mask = damp(me.mask, me.maskOn ? 1 : 0, 9, dt);
     me.eye = damp(me.eye, body.crouched ? PLAYER.crouchEye : PLAYER.eye, 12, dt);
-    me.dip = damp(me.dip, 0, 9, dt);
-    me.bob = damp(me.bob, settings.shake && body.grounded ? Math.min(1, speed / PLAYER.sprint) : 0, 8, dt);
+    me.dip = damp(me.dip, 0, 9, dt); me.lift = damp(me.lift, 0, 13, dt);
+    me.bob = damp(me.bob, settings.shake && body.grounded && seat < 0 ? Math.min(1, speed / PLAYER.sprint) : 0, 8, dt);
     me.fog = damp(me.fog, me.maskOn ? me.effort * (sound.exhaling ? 1.15 : 0.7) + (1 - world.air) * 0.12 : 0, 1.8, dt);
-    const a = me.phase * Math.PI * 2;
-    if (inGame) {
-      camera.position.set(x + Math.cos(a) * 0.022 * me.bob * Math.cos(me.yaw), y + me.eye - me.dip - Math.abs(Math.sin(a)) * 0.05 * me.bob, z - Math.cos(a) * 0.022 * me.bob * Math.sin(me.yaw));
-      camera.rotation.set(me.pitch, me.yaw, -Math.cos(a) * 0.006 * me.bob);
-    } else {
+    const a = me.phase * Math.PI * 2, look = new THREE.Quaternion().setFromEuler(new THREE.Euler(me.pitch, me.yaw, 0, 'YXZ'));
+    if (!inGame) {
       menuT += dt;
       camera.position.set(-3.6 + Math.sin(menuT * 0.05) * 0.6, 1.75, 1.6);
       camera.lookAt(5.4, 1.75 + Math.sin(menuT * 0.07) * 0.1, -4.4);
+    } else if (seat >= 0) {
+      const e = VAN.eyes[seat], q = vv.quat.clone();
+      if (!settings.shake) q.setFromAxisAngle(UP, vanYaw());
+      camera.position.copy(sim.toWorld(V(e.x, e.y - me.dip * 0.5, e.z), vv));
+      camera.quaternion.copy(q).multiply(look);
+    } else {
+      // Sway goes across the direction of travel. Sideways it would speed you up and slow you down with every step.
+      const sway = Math.cos(a) * 0.022 * me.bob * (1 - me.side);
+      camera.position.set(feet.x + sway * Math.cos(me.yaw), feet.y + me.eye + me.lift - me.dip - Math.abs(Math.sin(a)) * 0.05 * me.bob, feet.z - sway * Math.sin(me.yaw));
+      camera.rotation.set(me.pitch, me.yaw, -Math.cos(a) * 0.006 * me.bob * (1 - me.side));
     }
+    const vanIn = indoors(vv.pos), camIn = !inGame || (seat >= 0 || me.aboard ? vanIn : indoors(camera.position));
+    place(camera, camIn); place(mineCarrier, camIn); place(van.root, vanIn);
     camera.updateMatrixWorld();
     camera.getWorldPosition(eyePos); camera.getWorldDirection(lookDir);
-    arms.root.visible = inGame;
-    if (inGame) arms.update(dt, speed, body.grounded, me.phase);
+    van.update(dt, sim, world, eyePos);
 
-    shadowSelf.root.visible = inGame;
-    if (inGame) shadowSelf.update({ ...mine, x, y, z }, dt);
+    arms.root.visible = inGame && !me.map;
+    boxes.mine.visible = myBox >= 0;
+    if (inGame) {
+      let hold: Parameters<FirstPersonArms['update']>[4];
+      if (seat === 0) {
+        const toCam = camera.matrixWorld.clone().invert(), hands = gripAt(sim.steer).map((g) => sim.toWorld(g, vv).applyMatrix4(toCam)) as [THREE.Vector3, THREE.Vector3];
+        hold = { hands, look };
+      } else if (seat === 1) hold = { look };
+      else if (myBox >= 0) {
+        const swing = Math.sin(a * 2) * 0.012 * me.bob, back = me.charge * 0.12;
+        boxes.mine.position.set(0, -0.52 + swing - me.pitch * 0.06, -0.72 + back);
+        hold = { hands: HOLD.map((h) => h.clone().add(V(0, swing - me.pitch * 0.06, back))) as [THREE.Vector3, THREE.Vector3] };
+      }
+      arms.update(dt, speed, body.grounded, me.phase, hold);
+    }
+
+    const riding = (aboard: boolean, carrier: THREE.Group) => {
+      if (aboard) { carrier.position.copy(vv.pos); carrier.quaternion.copy(vv.quat); } else { carrier.position.set(0, 0, 0); carrier.quaternion.identity(); }
+      carrier.updateMatrixWorld(true);
+    };
+    const hands = () => gripAt(sim.steer).map((g) => sim.toWorld(g, vv)) as [THREE.Vector3, THREE.Vector3];
+    shadowSelf.root.visible = inGame && settings.shadows > 0;
+    if (shadowSelf.root.visible) {
+      const aboard = seat >= 0 || me.aboard;
+      riding(aboard, mineCarrier);
+      const ride: Ride = { yaw: aboard ? vanYaw() : 0, seat, hands: seat === 0 ? hands() : undefined };
+      shadowSelf.update(aboard ? mine : { ...mine, x: feet.x, y: feet.y, z: feet.z }, dt, ride);
+    }
 
     // The other player.
-    const s = net.status === 'online' ? other.buf.sample(now) : null;
+    const s = net.status === 'online' ? other.buf.sample(now) : null, theirSeat = seatOf(other.info?.slot ?? -1);
     if (s && other.info?.connected) {
+      const aboard = other.aboard, p = theirSeat >= 0 ? V(VAN.eyes[theirSeat].x, VAN.seatFeet.y, VAN.seatFeet.z) : V(s.x, s.y, s.z);
       other.state = s;
+      if (aboard) sim.toWorld(p, vv, other.at); else other.at.copy(p);
+      other.yaw = s.yaw + (aboard ? vanYaw() : 0);
+      riding(aboard, other.carrier);
+      place(other.carrier, aboard ? vanIn : indoors(other.at));
       other.avatar.root.visible = true;
-      other.avatar.update(s, dt);
+      other.avatar.update({ ...s, x: p.x, y: p.y, z: p.z }, dt, { yaw: aboard ? vanYaw() : 0, seat: aboard ? theirSeat : -1, hands: theirSeat === 0 ? hands() : undefined });
       const air = !!(s.flags & FLAG.air);
-      if (other.wasAir && !air) sound.land(0.4, s);
+      if (other.wasAir && !air) sound.land(0.4, other.at);
       other.wasAir = air;
       other.avatar.headPosition(other.head);
       other.tag.textContent = other.info.name;
-      placeTag(other.tag, other.head, other.head.distanceTo(eyePos) < 14 && !house.blocked(eyePos, other.head), 0.42);
+      const together = aboard && (seat >= 0 || me.aboard);
+      placeTag(other.tag, other.head, !me.map && other.head.distanceTo(eyePos) < 24 && (together || !house.blocked(eyePos, other.head)), 0.42);
     } else placeTag(other.tag, eyePos, false);
-    marks.forEach((m) => placeTag(m.el, m.pos, inGame && now < m.until, 0.05));
+    marks.forEach((m) => placeTag(m.el, m.pos, inGame && !me.map && now < m.until, 0.05));
+
+    // Boxes: in hands, or wherever physics left them.
+    boxes.boxes.forEach((b, i) => {
+      const h = world.held[i], fly = sim.flying(i), v = sim.view.boxes[i];
+      if (h >= 0 && !fly) {
+        const own = h === net.slot, c = own ? inHands(feet, me.yaw, body.crouched) : inHands(other.at, other.yaw, !!((other.state?.flags ?? 0) & FLAG.crouch));
+        sim.carry(i, c.pos, c.quat);
+      }
+      b.visible = !(h === net.slot && inGame && !fly);
+      b.position.copy(v.pos); b.quaternion.copy(v.quat);
+      place(b, sim.inCargo(v.pos, vv) ? vanIn : indoors(v.pos));
+    });
 
     const people: Pusher[] = [];
-    if (inGame) people.push({ x, y, z, vx: mine.vx, vz: mine.vz });
-    if (other.state) people.push(other.state);
-    house.update(dt, world, people, camera);
+    if (inGame && seat < 0 && !me.aboard) people.push({ x: feet.x, y: feet.y, z: feet.z, vx: mine.vx, vz: mine.vz });
+    if (other.state && !other.aboard) people.push(other.state);
+    door.draw();
+    // The other side of the doorway only matters when the door is open and we could see through it.
+    const far = eyePos.distanceTo(V(DOOR.x, 1.6, 0));
+    both = door.open > 0.005 && far < 75 && (far < 4 || seeing.setFromProjectionMatrix(sight.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsBox(doorway));
+    house.scene.userData.still = !camIn && far > 14 && frames % 120 !== 0;                  // from down the street nobody sees its shadows move
+    if (camIn || both) house.update(dt, world, people, camera);
+    if (!camIn || both) {
+      const c = town.casters; c.length = 0;
+      c.push({ x: vv.pos.x, y: vv.pos.y + 1.4, z: vv.pos.z, yaw: vanYaw(), hx: 0.98, hy: 1.2, hz: 2.75 });
+      if (inGame && seat < 0 && !me.aboard) c.push({ x: feet.x, y: feet.y + 0.92, z: feet.z, yaw: me.yaw, hx: 0.28, hy: 0.9, hz: 0.28 });
+      if (other.state && !other.aboard) c.push({ x: other.at.x, y: other.at.y + 0.92, z: other.at.z, yaw: other.yaw, hx: 0.28, hy: 0.9, hz: 0.28 });
+    }
+    if (!camIn || both) town.update(dt, world, { eye: eyePos, door: door.open });
 
-    const foul = Math.max(0, 1 - house.air * 1.25) * (1 - me.mask);
-    sound.update(dt, { pos: eyePos, dir: lookDir, spin: house.spin, mask: inGame ? me.mask : 0, effort: me.effort, foul, flap: house.curtains.map((c) => c.energy) });
-    ui.prompt('E', inGame && canUseSwitch() ? (world.fans ? 'Switch the fans off' : 'Switch the fans on') : '');
-    ui.line(net.status === 'reconnecting' ? 'Reconnecting' : world.paused ? `Paused until ${other.info?.name ?? 'your friend'} is back. They can rejoin with code ${net.code}`
-      : inGame && !other.info ? `You're alone. Send your friend the code ${net.code}` : foul > 0.35 ? 'The air is bad. Put your respirator on (R)' : '');
+    const foul = camIn ? Math.max(0, 1 - house.air * 1.25) * (1 - me.mask) : 0;
+    sound.update(dt, {
+      pos: eyePos, dir: lookDir, spin: house.spin, mask: inGame ? me.mask : 0, effort: me.effort, foul, flap: house.curtains.map((c) => c.energy),
+      indoors: camIn ? 1 : 0, door: door.open, doorMoving: door.moving && !(world.solo && world.paused),
+      van: { pos: vv.pos, speed: sim.speed, gas: sim.gas, skid: sim.skid, running: inGame && world.seats[0] >= 0 && !world.paused, horn: horn >= 0 && !world.paused, aboard: seat >= 0 || me.aboard },
+    });
+    setHorn(input.horn);
 
-    view.render(dt, { mask: inGame ? me.mask : 0, fog: Math.min(1, me.fog), foul: inGame ? foul : 0 });
+    const use = inGame && !me.map ? target() : null, climbing = inGame && seat < 0 && canClimb();
+    if (climbing && !(use && use.text === 'Pick up the box')) ui.prompt('Space', 'Climb in'); else ui.prompt('E', use?.text ?? '');
+    ui.drive(seat >= 0 ? { kmh: Math.round(Math.abs(sim.speed) * 3.6), reverse: sim.speed < -0.4, lights: world.lights, seat: seat as 0 | 1 } : null);
+    ui.charge(me.charging ? Math.max(0.02, me.charge) : 0);
+    const over = seat >= 0 && sim.upright < 0.6;
+    ui.hint(!inGame ? [] : over ? [['T', 'Back on the wheels'], ['E', 'Get out']]
+      : seat === 0 ? [['Space', 'Handbrake'], ['F', 'Headlights'], ['H', 'Horn'], ['M', 'Map'], ['E', 'Get out']]
+      : seat === 1 ? [['M', 'Map'], ['Q', 'Mark a spot'], ['E', 'Get out']]
+      : myBox >= 0 ? [['G', 'Put it down'], ['Hold click', 'Throw']] : []);
+    if (me.map && seat === 0 && Math.abs(sim.speed) > 2) { me.map = false; ui.map(false); }
+    if (me.map) {
+      const j = ADDRESSES[world.job.to];
+      ui.map(true, {
+        van: { x: vv.pos.x, z: vv.pos.z, yaw: vanYaw() }, me: { x: eyePos.x, z: eyePos.z, yaw: Math.atan2(-lookDir.x, -lookDir.z) },
+        friend: other.state ? { x: other.at.x, z: other.at.z, yaw: other.yaw } : null, target: { x: j.x, z: j.z, label: j.label },
+      });
+    }
+    ui.line(net.status === 'reconnecting' ? 'Reconnecting' : world.paused && !world.solo ? `Paused until ${friend()} is back. They can rejoin with code ${net.code}`
+      : inGame && !other.info && !world.solo ? `You're alone. Send your friend the code ${net.code}` : foul > 0.35 ? 'The air is bad. Put your respirator on (R)' : '');
+
+    view.render(dt, camIn ? (both ? [town.scene, house.scene] : [house.scene]) : both ? [house.scene, town.scene] : [town.scene], { mask: inGame ? me.mask : 0, fog: Math.min(1, me.fog), foul: inGame ? foul : 0 },
+      Math.abs(vv.pos.x - DOOR.x) < 4 && Math.abs(vv.pos.z) < 6 ? null : doorway);                // a van halfway through sticks out of the opening
   };
 
   // Sent on a timer, not per frame, so a slow computer still reports steadily.
+  let simBefore = V();
   setInterval(() => {
     if (!inGame || net.status !== 'online') return;
+    if (sim.host && !world.paused) {
+      const moving = sim.velocity.length() > 0.03 || sim.steer !== 0 || sim.now.pos.distanceTo(simBefore) > 0.002 || world.held.some((h) => h >= 0) || thumps.some((b) => b.vel.length() > 0.03);
+      if (moving || ++simT % 10 === 0) { net.sendSim(sim.frame(performance.now())); simBefore.copy(sim.now.pos); }
+    }
     const s = myState(), still = Math.hypot(s.vx, s.vz) < 0.01 && body.grounded;
     if (still && ++sendT % 6 && !input.active) return;
     net.sendState(s);
@@ -262,14 +625,16 @@ async function boot() {
   document.addEventListener('visibilitychange', () => { last = performance.now(); });
 
   view.gl.compile(house.scene, camera);
+  view.gl.compile(town.scene, camera);
   ui.screen('clockin');
   requestAnimationFrame(tick);
 
   // Hook for automated tests and tuning from the browser console.
   Object.assign(window, { __game: {
-    input, net, me, body, view, house, settings, begin,
-    get inGame() { return inGame; }, get world() { return world; }, get other() { return other.state; }, get otherVisible() { return other.avatar.root.visible; },
-    get frames() { return frames; }, get peers() { return peers; }, spawn, act: (n: Action) => actions[n](), screen: (s: Parameters<Ui['screen']>[0]) => ui.screen(s),
+    input, net, me, body, view, house, town, sim, van, door, physics, settings, begin,
+    get inGame() { return inGame; }, get world() { return world; }, get other() { return other.state; }, get otherAt() { return other.at; }, get otherVisible() { return other.avatar.root.visible; },
+    get frames() { return frames; }, get peers() { return peers; }, get seat() { return mySeat(); }, get holding() { return holding(); }, get both() { return both; }, get use() { return target()?.text ?? null; },
+    spawn, act: (n: Action) => actions[n](), trigger: (d: boolean) => input.onTrigger(d), screen: (s: Parameters<Ui['screen']>[0]) => ui.screen(s),
   } });
 }
 

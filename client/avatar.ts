@@ -4,6 +4,7 @@ import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLAYER } from '../shared/config';
 import { FLAG, type Emote, type PlayerState } from '../shared/protocol';
 import { wrapAngle } from '../shared/interp';
+import { HANDS } from './render';
 import { noiseNormal } from './textures';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -92,6 +93,18 @@ class Rig {
     b.quaternion.premultiply(qa.clone().invert().multiply(qb).multiply(qa));
     b.updateMatrixWorld(true);
   }
+  /** Bend an arm so the wrist ends at a world position. `pole` is where the elbow should point. */
+  grab(side: 'L' | 'R', at: THREE.Vector3, pole: THREE.Vector3, k: number) {
+    const upper = this.bone(`upper_arm${side}`), fore = this.bone(`forearm${side}`), hand = this.bone(`hand${side}`);
+    const s = upper.getWorldPosition(new THREE.Vector3()), e = fore.getWorldPosition(new THREE.Vector3()), h = hand.getWorldPosition(new THREE.Vector3());
+    const a = e.distanceTo(s), b = h.distanceTo(e), n = at.clone().sub(s), d = Math.min(n.length(), (a + b) * 0.999);
+    n.normalize();
+    const c = THREE.MathUtils.clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1), p = pole.clone().addScaledVector(n, -pole.dot(n)).normalize();
+    const elbow = n.clone().multiplyScalar(c).addScaledVector(p, Math.sqrt(1 - c * c));
+    this.aim(upper, fore, elbow, k);
+    fore.getWorldPosition(e);
+    this.aim(fore, hand, at.clone().sub(e).normalize(), k);
+  }
   /** Straighten fingers: 0 keeps the animated curl, 1 is a flat hand. */
   open(side: 'L' | 'R', k: number, fingers: string[] = FINGERS) {
     for (const f of fingers) for (const n of ['01', '02', '03']) {
@@ -106,6 +119,19 @@ class Rig {
 
 /** Ground speed each cycle was animated for, in m/s, slowest first. */
 const GAITS: [string, number][] = [['walk', 1.15], ['jog', 3.1], ['sprint', 5.4]];
+
+/** Extra facts about someone who is in the van or has their hands full. */
+export interface Ride {
+  /** Which way the thing they stand on points. */
+  yaw: number;
+  /** 0 driver, 1 passenger, -1 standing. */
+  seat: number;
+  /** Where the hands go, in world space. */
+  hands?: [THREE.Vector3, THREE.Vector3];
+}
+const STANDING: Ride = { yaw: 0, seat: -1 };
+/** Centre of a carried box, seen from the feet: up and forward. */
+export const CARRY = { y: 1.06, z: 0.5 };
 
 export const EMOTE_SECONDS: Record<Emote, number> = { wave: 2.2, point: 1.8, dance: 6 };
 
@@ -128,12 +154,16 @@ export class Avatar {
   }
   play(e: Emote) { this.emote = e; this.emoteT = 0; }
 
-  update(s: PlayerState, dt: number) {
+  private carryW = 0;
+
+  update(s: PlayerState, dt: number, ride: Ride = STANDING) {
     const r = this.rig;
     const maskOff = !!(s.flags & FLAG.maskOff);
     r.meshes.get('mask')!.visible = r.meshes.get('canister')!.visible = !maskOff;
     r.meshes.get('balaclava')!.visible = maskOff;
 
+    const facing = s.yaw + ride.yaw;
+    if (ride.seat >= 0) { this.sit(s, ride, facing); return; }
     const speed = Math.hypot(s.vx, s.vz);
     this.speed = damp(this.speed, speed, 12, dt);
     this.airW = damp(this.airW, s.flags & FLAG.air ? 1 : 0, 12, dt);
@@ -191,11 +221,37 @@ export class Avatar {
 
     if (dancing) return;
     for (const b of ['spine001', 'spine002', 'spine003']) r.turn(r.bone(b), UP, -this.lean / 3);
-    const right = new THREE.Vector3(Math.cos(s.yaw), 0, -Math.sin(s.yaw));
+    const right = new THREE.Vector3(Math.cos(facing), 0, -Math.sin(facing));
     r.turn(r.bone('spine003'), right, s.pitch * 0.25);
     r.turn(r.bone('neck'), right, s.pitch * 0.3);
     r.turn(r.bone('head'), right, s.pitch * 0.35);
-    gesture(r, this.emote, this.emoteT, this.emoteW, s.yaw, s.pitch);
+    this.carryW = damp(this.carryW, s.flags & FLAG.carry ? 1 : 0, 14, dt);
+    if (this.carryW > 0.02) {
+      for (const [side, k] of [['L', -1], ['R', 1]] as const) {
+        const at = new THREE.Vector3(right.x * k * 0.27, CARRY.y - 0.12, right.z * k * 0.27).add(new THREE.Vector3(-Math.sin(facing), 0, -Math.cos(facing)).multiplyScalar(CARRY.z - 0.04));
+        at.y -= this.crouchW * 0.5;
+        r.grab(side, at.add(this.root.getWorldPosition(va.clone())), new THREE.Vector3(right.x * k * 0.7, -1, right.z * k * 0.7), this.carryW);
+        r.open(side, this.carryW * 0.8);
+      }
+    } else gesture(r, this.emote, this.emoteT, this.emoteW, facing, s.pitch);
+  }
+  /** In a seat: legs forward, head free, the driver's hands on the wheel. */
+  private sit(s: PlayerState, ride: Ride, facing: number) {
+    const r = this.rig, clip = ride.seat === 0 ? 'drive' : 'sit';
+    this.speed = this.airW = this.crouchW = this.lean = this.carryW = 0; this.emote = null; this.emoteW = 0;
+    this.root.position.set(s.x, s.y - 0.05, s.z);                     // sinks into the cushion a little
+    this.root.rotation.y = Math.PI;
+    for (const a of r.actions.values()) a.weight = 0;
+    r.weight(clip, 1); r.setTime(clip, 0);
+    r.mixer.update(0);
+    this.root.updateMatrixWorld(true);
+    const turn = THREE.MathUtils.clamp(wrapAngle(s.yaw), -1.25, 1.25);
+    r.turn(r.bone('neck'), UP, turn * 0.45); r.turn(r.bone('head'), UP, turn * 0.55);
+    r.turn(r.bone('head'), new THREE.Vector3(Math.cos(facing), 0, -Math.sin(facing)), s.pitch * 0.7);
+    if (ride.hands) {
+      const side = new THREE.Vector3(Math.cos(ride.yaw), 0, -Math.sin(ride.yaw));
+      ride.hands.forEach((at, i) => { r.grab(i ? 'R' : 'L', at, side.clone().multiplyScalar(i ? 0.6 : -0.6).setY(-1), 1); r.open(i ? 'R' : 'L', 0.15); });
+    }
   }
   headPosition(out: THREE.Vector3) { return this.rig.bone('head').getWorldPosition(out); }
 }
@@ -232,13 +288,17 @@ export class FirstPersonArms {
     this.hold.add(this.rig.root);
     this.root.add(this.hold);
     this.root.scale.setScalar(0.12);
+    this.root.traverse((o) => o.layers.set(HANDS));
   }
   play(e: Emote) { this.emote = e; this.emoteT = 0; }
   /** Reach out to press or grab something. */
   reach() { this.use = 1; }
   look(dx: number, dy: number) { this.sway.x = THREE.MathUtils.clamp(this.sway.x + dx * 0.0004, -0.05, 0.05); this.sway.y = THREE.MathUtils.clamp(this.sway.y + dy * 0.0004, -0.05, 0.05); }
 
-  update(dt: number, speed: number, grounded: boolean, stepPhase: number) {
+  /**
+   * `hands`: where to hold on, in camera space. `look`: how the head is turned in the seat, so the body stays facing forwards.
+   */
+  update(dt: number, speed: number, grounded: boolean, stepPhase: number, hold?: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion }) {
     const r = this.rig;
     this.idle += dt;
     this.use = Math.max(0, this.use - dt * 2.6);
@@ -262,14 +322,28 @@ export class FirstPersonArms {
     this.pose('R', 1, breathe - swing * 0.55, reach);
     if (this.emote && this.emote !== 'dance') {
       const e = new THREE.Euler().setFromQuaternion(q0, 'YXZ');
-      gesture(r, this.emote, this.emoteT, this.emoteW, e.y, e.x, true);
+      if (!hold) gesture(r, this.emote, this.emoteT, this.emoteW, e.y, e.x, true);
     }
+    if (hold) { this.grip(hold); return; }
     const b = this.bob;
+    this.hold.quaternion.identity();
     this.hold.position.set(
       Math.cos(stepPhase * Math.PI * 2) * 0.02 * b - this.sway.x * 1.5,
       -PLAYER.eye + 0.14 + this.raise * 0.05 - this.emoteW * 0.1 - Math.abs(Math.sin(stepPhase * Math.PI * 2)) * 0.03 * b + this.sway.y * 1.5,
       0.02 - reach * 0.1 - (this.emote && this.emote !== 'dance' ? this.emoteW : 0) * 0.3,
     );
+  }
+  private grip(hold: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion }) {
+    const r = this.rig;
+    if (hold.look) this.hold.quaternion.copy(hold.look).invert(); else this.hold.quaternion.identity();
+    this.hold.position.set(0, -PLAYER.eye + 0.1, hold.look ? 0.1 : 0.04).applyQuaternion(this.hold.quaternion);
+    this.root.updateMatrixWorld(true);
+    const q = this.hold.getWorldQuaternion(new THREE.Quaternion());
+    (['L', 'R'] as const).forEach((side, i) => {
+      const k = i ? 1 : -1, at = hold.hands ? hold.hands[i].clone() : new THREE.Vector3(k * 0.17, -0.72, -0.42).applyQuaternion(this.hold.quaternion);
+      r.grab(side, this.root.localToWorld(at), new THREE.Vector3(k * 0.8, -1, 0.1).applyQuaternion(q), 1);
+      r.open(side, hold.look ? 0.12 : 0.85);
+    });
   }
   private pose(side: 'L' | 'R', sign: number, lift: number, reach: number) {
     const r = this.rig;

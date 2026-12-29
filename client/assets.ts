@@ -8,10 +8,13 @@ export const PROPS = [
   'industrial_pastic_container', 'hand_truck', 'metal_tool_chest', 'WetFloorSign_01', 'power_box_01', 'korean_fire_extinguisher_01',
   'chemistry_set', 'pot_enamel_01', 'metal_office_desk', 'industrial_storage_cart', 'portable_generator',
   'clipboard', 'trashbag', 'propane_tank', 'security_camera_01', 'classic_laptop', 'rubber_duck_toy',
-  'wooden_crate_02', 'old_tyre', 'utility_box_01', 'cement_bag', 'gummy',
+  'wooden_crate_02', 'old_tyre', 'utility_box_01', 'cement_bag', 'gummy', 'van',
+  'covered_car', 'street_lamp_01', 'street_lamp_02', 'fire_hydrant', 'metal_trash_can', 'exterior_aircon_unit', 'utility_box_02',
+  'water_manhole_cover', 'rollershutter_door', 'modular_street_seating',
 ] as const;
 export type PropName = (typeof PROPS)[number];
-const TEXTURES = ['concrete_floor_worn_001', 'concrete_wall_008', 'corrugated_iron_02', 'painted_metal_shutter', 'rusty_painted_metal', 'blue_metal_plate'] as const;
+const TEXTURES = ['concrete_floor_worn_001', 'concrete_wall_008', 'corrugated_iron_02', 'painted_metal_shutter', 'rusty_painted_metal', 'blue_metal_plate',
+  'asphalt_02', 'concrete_pavement', 'brick_wall_006', 'factory_brick', 'painted_plaster_wall', 'dark_brick_wall', 'beige_wall_001', 'grey_plaster', 'leafy_grass'] as const;
 export type TexName = (typeof TEXTURES)[number];
 export interface PbrSet { map: THREE.Texture; normalMap: THREE.Texture; arm: THREE.Texture }
 

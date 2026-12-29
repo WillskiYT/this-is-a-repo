@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import type { Quality } from './settings';
+import type { Graphics } from './settings';
+
+/** Things drawn right in front of the eyes, on top of everything else. */
+export const HANDS = 1;
 
 /** Last step on the finished picture: respirator frame, breath fog, foul-air blur, vignette, grain. */
 const LensShader = {
@@ -58,32 +61,91 @@ const LensShader = {
     }`,
 };
 
+/** The warehouse and the town have their own lights, so they are drawn one after the other into the same picture. */
+class WorldPass extends Pass {
+  scenes: THREE.Scene[] = [];
+  /** With two scenes, the first is only seen through this opening, so only that part of the picture is drawn. */
+  opening: THREE.Box3 | null = null;
+  private crop = new THREE.Matrix4();
+  private whole = new THREE.Matrix4();
+  private corner = new THREE.Vector4();
+  /** Points the camera at just the opening. The pixels stay the same, but everything beside it is skipped. */
+  private narrow(gl: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget) {
+    const c = this.camera, b = this.opening, v = this.corner, w = target.width, h = target.height;
+    if (!b) return false;
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (let i = 0; i < 8; i++) {
+      v.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z, 1).applyMatrix4(c.matrixWorldInverse).applyMatrix4(c.projectionMatrix);
+      if (v.w < 0.2) return false;                                   // standing in it
+      x0 = Math.min(x0, v.x / v.w); x1 = Math.max(x1, v.x / v.w); y0 = Math.min(y0, v.y / v.w); y1 = Math.max(y1, v.y / v.w);
+    }
+    const px = (n: number, size: number) => Math.min(size, Math.max(0, ((n + 1) / 2) * size));
+    const l = Math.floor(px(x0, w)), r = Math.ceil(px(x1, w)), d = Math.floor(px(y0, h)), u = Math.ceil(px(y1, h));
+    if (r - l < 1 || u - d < 1) return false;
+    const sx = w / (r - l), sy = h / (u - d);
+    this.crop.set(sx, 0, 0, sx - 1 - (2 * l * sx) / w, 0, sy, 0, sy - 1 - (2 * d * sy) / h, 0, 0, 1, 0, 0, 0, 0, 1);
+    this.whole.copy(c.projectionMatrix);
+    c.projectionMatrix.premultiply(this.crop); c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+    target.viewport.set(l, d, r - l, u - d); gl.setRenderTarget(target);
+    return true;
+  }
+  constructor(private camera: THREE.PerspectiveCamera) { super(); this.needsSwap = false; }
+  render(gl: THREE.WebGLRenderer, _w: THREE.WebGLRenderTarget, target: THREE.WebGLRenderTarget) {
+    const c = this.camera, auto = gl.autoClear, near = c.near, live = gl.shadowMap.autoUpdate;
+    gl.setRenderTarget(target);
+    gl.autoClear = false;
+    gl.clear();
+    this.scenes.forEach((s, i) => {
+      const bg = s.background;
+      if (i) s.background = null;
+      gl.shadowMap.autoUpdate = live && !s.userData.still;
+      const cut = target && this.scenes.length > 1 && !i && this.narrow(gl, target);
+      gl.render(s, c);
+      if (cut) { c.projectionMatrix.copy(this.whole); c.projectionMatrixInverse.copy(this.whole).invert(); target.viewport.set(0, 0, target.width, target.height); gl.setRenderTarget(target); }
+      s.background = bg;
+    });
+    // Hands last, with a clean depth buffer, so they never poke through walls.
+    const own = this.scenes[this.scenes.length - 1], bg = own.background;
+    own.background = null; gl.shadowMap.autoUpdate = false;
+    c.layers.set(HANDS); c.near = 0.015; c.updateProjectionMatrix();
+    gl.clearDepth();
+    gl.render(own, c);
+    c.layers.set(0); c.near = near; c.updateProjectionMatrix();
+    own.background = bg; gl.shadowMap.autoUpdate = live; gl.autoClear = auto;
+  }
+}
+
 export class Renderer {
   readonly gl: THREE.WebGLRenderer;
-  readonly camera = new THREE.PerspectiveCamera(78, 1, 0.015, 60);
+  readonly camera = new THREE.PerspectiveCamera(78, 1, 0.07, 420);
   readonly lens: ShaderPass;
   private composer!: EffectComposer;
   private bloom: UnrealBloomPass;
-  private quality: Quality = 'medium';
+  private graphics!: Graphics;
+  private world: WorldPass;
 
-  constructor(canvas: HTMLCanvasElement, private scene: THREE.Scene) {
+  constructor(canvas: HTMLCanvasElement) {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.gl.toneMapping = THREE.ACESFilmicToneMapping;
     this.gl.toneMappingExposure = 1.3;
     this.gl.shadowMap.enabled = true;
     this.gl.shadowMap.type = THREE.PCFShadowMap;
     this.gl.info.autoReset = false;
+    this.gl.localClippingEnabled = true;                            // the roller door slides up into the wall
+    this.world = new WorldPass(this.camera);
     this.lens = new ShaderPass(LensShader);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.2, 0.5, 1.5);
     addEventListener('resize', () => this.resize());
   }
-  setQuality(q: Quality) {
-    this.quality = q;
-    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: { low: 0, medium: 2, high: 4 }[q] });
+  setGraphics(q: Graphics) {
+    const old = this.graphics;
+    this.graphics = { ...q };
+    if (old && old.aa === q.aa && old.bloom === q.bloom) { if (old.scale !== q.scale) this.resize(); return; }
+    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: q.aa });
     this.composer?.dispose();
     this.composer = new EffectComposer(this.gl, target);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    if (q !== 'low') this.composer.addPass(this.bloom);
+    this.composer.addPass(this.world);
+    if (q.bloom) this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.composer.addPass(this.lens);
     this.resize();
@@ -95,7 +157,8 @@ export class Renderer {
   }
   private resize() {
     const w = innerWidth, h = Math.max(1, innerHeight), dpr = devicePixelRatio || 1;
-    const ratio = { low: Math.min(dpr, 1) * 0.7, medium: Math.min(dpr, 1), high: Math.min(dpr, 1.5) }[this.quality];
+    // Up to 1 is a share of ordinary pixels. Above that, only sharp screens gain anything.
+    const k = this.graphics?.scale ?? 1, ratio = k <= 1 ? Math.min(dpr, 1) * k : Math.min(dpr, k);
     this.gl.setPixelRatio(ratio);
     this.gl.setSize(w, h, false);
     this.composer?.setPixelRatio(ratio);
@@ -104,7 +167,9 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
     this.lens.uniforms.uAspect.value = w / h;
   }
-  render(dt: number, view: { mask: number; fog: number; foul: number }) {
+  /** `scenes`: farthest first; the camera and hands belong to the last one. */
+  render(dt: number, scenes: THREE.Scene[], view: { mask: number; fog: number; foul: number }, opening: THREE.Box3 | null = null) {
+    this.world.scenes = scenes; this.world.opening = opening;
     const u = this.lens.uniforms;
     u.uTime.value = (u.uTime.value + dt) % 600; u.uMask.value = view.mask; u.uFog.value = view.fog; u.uFoul.value = view.foul;
     this.gl.info.reset();

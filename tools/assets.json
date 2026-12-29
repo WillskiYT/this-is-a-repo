@@ -25,7 +25,17 @@
     "wooden_crate_02": 3000,
     "old_tyre": 2500,
     "utility_box_01": 4000,
-    "cement_bag": 2500
+    "cement_bag": 2500,
+    "street_lamp_01": 2600,
+    "street_lamp_02": 2600,
+    "covered_car": 4500,
+    "fire_hydrant": 2200,
+    "metal_trash_can": 2000,
+    "exterior_aircon_unit": 2200,
+    "utility_box_02": 2000,
+    "water_manhole_cover": 700,
+    "modular_street_seating": 5000,
+    "rollershutter_door": 1200
   },
   "textures": [
     "concrete_floor_worn_001",
@@ -33,7 +43,16 @@
     "corrugated_iron_02",
     "painted_metal_shutter",
     "rusty_painted_metal",
-    "blue_metal_plate"
+    "blue_metal_plate",
+    "asphalt_02",
+    "concrete_pavement",
+    "brick_wall_006",
+    "factory_brick",
+    "painted_plaster_wall",
+    "dark_brick_wall",
+    "beige_wall_001",
+    "grey_plaster",
+    "leafy_grass"
   ],
   "hdris": [
     "empty_warehouse_01"

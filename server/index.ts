@@ -80,7 +80,7 @@ wss.on('connection', (ws: WebSocket) => {
     if (ws.readyState !== ws.OPEN) return;
     if (m.t === 'create' || m.t === 'join') {
       if (room) return;
-      const r = m.t === 'create' ? rooms.create() : rooms.map.get(m.code);
+      const r = m.t === 'create' ? rooms.create(m.solo) : rooms.map.get(m.code);
       const got = !r ? (m.t === 'create' ? 'busy' : 'not_found')
         : r.add(link, m.name, m.t === 'join' ? m.token : undefined, m.t === 'join' && !!m.takeover);
       if (typeof got === 'number') { room = r!; slot = got; return; }

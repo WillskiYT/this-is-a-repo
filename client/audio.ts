@@ -1,4 +1,5 @@
 import type { Vector3 } from 'three';
+import { DOOR } from '../shared/config';
 
 type Vec = { x: number; y: number; z: number };
 
@@ -8,6 +9,8 @@ export class Sound {
   private out!: GainNode; private noise!: AudioBuffer;
   private fans: { gain: GainNode; tone: OscillatorNode; filter: BiquadFilterNode }[] = [];
   private breath!: { gain: GainNode; filter: BiquadFilterNode }; private room!: GainNode; private flap!: GainNode[];
+  private house!: GainNode; private wind!: GainNode; private shutter!: GainNode;
+  private van!: { pan: PannerNode; bus: GainNode; low: OscillatorNode; mid: OscillatorNode; engine: GainNode; tone: BiquadFilterNode; road: { gain: GainNode; filter: BiquadFilterNode }; tyres: { gain: GainNode; filter: BiquadFilterNode }; horn: GainNode };
   private breathT = 0; private volume = 0.7; private muffle!: BiquadFilterNode;
 
   constructor(private spots: { fans: Vec[]; vat: Vec; clock: Vec; curtains: Vec[] }) {}
@@ -24,9 +27,11 @@ export class Sound {
     this.muffle = c.createBiquadFilter(); this.muffle.type = 'lowpass'; this.muffle.frequency.value = 18000;
     this.muffle.connect(limit).connect(this.out).connect(c.destination);
 
-    this.room = this.loop('lowpass', 180, 0.5, 0.05).gain;
+    this.house = c.createGain(); this.house.connect(this.muffle);
+    this.room = this.loop('lowpass', 180, 0.5, 0.05, this.house).gain;
+    this.wind = this.loop('lowpass', 420, 0.6, 0).gain;
     for (const f of this.spots.fans) {
-      const pan = this.panner(f, 2.2, 1.1), gain = c.createGain(); gain.gain.value = 0; gain.connect(pan);
+      const pan = this.panner(f, 2.2, 1.1, this.house), gain = c.createGain(); gain.gain.value = 0; gain.connect(pan);
       const n = c.createBufferSource(); n.buffer = this.noise; n.loop = true; n.playbackRate.value = 0.8 + Math.random() * 0.2;
       const filter = c.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 420; n.connect(filter).connect(gain); n.start();
       const tone = c.createOscillator(); tone.type = 'sawtooth'; tone.frequency.value = 58; const tg = c.createGain(); tg.gain.value = 0.16;
@@ -34,7 +39,7 @@ export class Sound {
       this.fans.push({ gain, tone, filter });
     }
     // Bubbling vat.
-    const vat = this.panner(this.spots.vat, 1, 1.6);
+    const vat = this.panner(this.spots.vat, 1, 1.6, this.house);
     const blub = () => {
       if (!this.ctx) return;
       if (c.state === 'running') {
@@ -48,15 +53,27 @@ export class Sound {
     };
     blub();
     // Mains hum from the clock.
-    const hum = c.createOscillator(), hg = c.createGain(); hum.type = 'square'; hum.frequency.value = 120; hg.gain.value = 0.012; hum.connect(hg).connect(this.panner(this.spots.clock, 0.8, 1.8)); hum.start();
+    const hum = c.createOscillator(), hg = c.createGain(); hum.type = 'square'; hum.frequency.value = 120; hg.gain.value = 0.012; hum.connect(hg).connect(this.panner(this.spots.clock, 0.8, 1.8, this.house)); hum.start();
     this.flap = this.spots.curtains.map((p) => { const l = this.loop('bandpass', 2300, 0.7, 0, this.panner({ ...p, y: 1.2 }, 1.2, 1.3)); return l.gain; });
     this.breath = this.loop('bandpass', 700, 1.1, 0);
+    this.shutter = this.loop('bandpass', 640, 2.2, 0, this.panner({ x: DOOR.x, y: 2.4, z: 0 }, 3, 1)).gain;
+
+    // The van: a tired diesel, tyres, road noise and a horn, all in one place that moves.
+    const pan = this.panner({ x: 0, y: 1, z: 0 }, 3, 1), bus = c.createGain(); bus.connect(pan);
+    const engine = c.createGain(), tone = c.createBiquadFilter(), low = c.createOscillator(), mid = c.createOscillator(), chug = c.createGain();
+    engine.gain.value = 0; tone.type = 'lowpass'; tone.frequency.value = 300; tone.Q.value = 1.2;
+    low.type = 'sawtooth'; mid.type = 'square'; chug.gain.value = 0.35;
+    low.connect(tone); mid.connect(chug).connect(tone); tone.connect(engine).connect(bus); low.start(); mid.start();
+    const horn = c.createGain(), hf = c.createBiquadFilter(); horn.gain.value = 0; hf.type = 'lowpass'; hf.frequency.value = 2400;
+    for (const f of [392, 494]) { const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(hf); o.start(); }
+    hf.connect(horn).connect(pan);
+    this.van = { pan, bus, low, mid, engine, tone, horn, road: this.loop('lowpass', 260, 0.7, 0, bus), tyres: this.loop('bandpass', 1500, 5, 0, bus) };
   }
   setVolume(v: number) { this.volume = v; if (this.ctx) this.out.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05); }
 
-  private panner(p: Vec, ref: number, roll: number) {
+  private panner(p: Vec, ref: number, roll: number, to: AudioNode = this.muffle) {
     const n = this.ctx!.createPanner(); n.panningModel = 'HRTF'; n.distanceModel = 'inverse'; n.refDistance = ref; n.rolloffFactor = roll;
-    n.positionX.value = p.x; n.positionY.value = p.y; n.positionZ.value = p.z; n.connect(this.muffle); return n;
+    n.positionX.value = p.x; n.positionY.value = p.y; n.positionZ.value = p.z; n.connect(to); return n;
   }
   private loop(type: BiquadFilterType, freq: number, q: number, level: number, to?: AudioNode) {
     const c = this.ctx!, s = c.createBufferSource(), filter = c.createBiquadFilter(), gain = c.createGain();
@@ -88,9 +105,19 @@ export class Sound {
   lever(at: Vec) { this.burst('bandpass', 900, 3, 0.8, 0.07, at); this.tone(170, 60, 0.6, 0.16, 'square', at); this.burst('highpass', 3500, 1, 0.25, 0.05, at); }
   ping(at: Vec) { this.tone(880, 880, 0.35, 0.16, 'sine', at); this.tone(1320, 1320, 0.3, 0.28, 'sine', at, 0.09); }
   mask(on: boolean) { this.burst('bandpass', on ? 1100 : 1900, 0.8, 0.3, 0.24); this.tone(on ? 160 : 230, on ? 80 : 300, 0.12, 0.12, 'triangle'); }
+  crash(k: number, at: Vec) { this.burst('lowpass', 320, 0.8, 0.5 + k, 0.35, at); this.burst('bandpass', 1900, 1.2, 0.35 * k, 0.22, at); this.tone(95, 42, 0.5 * k, 0.3, 'square', at); }
+  clunk(at: Vec, shut: boolean) { this.burst('lowpass', shut ? 260 : 420, 1, shut ? 0.9 : 0.5, 0.13, at); this.burst('bandpass', 1400, 4, 0.3, 0.05, at); if (shut) this.tone(120, 60, 0.4, 0.14, 'triangle', at); }
+  /** Cardboard. */
+  box(k: number, at: Vec) { this.burst('lowpass', 480, 0.9, 0.2 + k * 0.6, 0.12, at); this.burst('bandpass', 1200, 0.8, 0.12 + k * 0.2, 0.09, at); }
+  toss(k: number) { this.burst('bandpass', 700, 0.7, 0.12 + k * 0.2, 0.2); }
+  button(at: Vec) { this.tone(660, 520, 0.2, 0.07, 'square', at); this.burst('bandpass', 1800, 3, 0.3, 0.04, at); }
+  delivered(finished: boolean) { (finished ? [523, 659, 784, 1047] : [659, 880]).forEach((f, i) => this.tone(f, f, 0.16, 0.24, 'triangle', undefined, i * 0.1)); }
   notify(good: boolean) { this.tone(good ? 520 : 420, good ? 780 : 210, 0.16, 0.24, 'triangle'); }
 
-  update(dt: number, s: { pos: Vector3; dir: Vector3; spin: number; mask: number; effort: number; foul: number; flap: number[] }) {
+  update(dt: number, s: { pos: Vector3; dir: Vector3; spin: number; mask: number; effort: number; foul: number; flap: number[];
+    /** 0 outside, 1 inside the warehouse; how far the roller door is open and whether it moves. */
+    indoors: number; door: number; doorMoving: boolean;
+    van: { pos: Vec; speed: number; gas: number; skid: number; running: boolean; horn: boolean; aboard: boolean } }) {
     const c = this.ctx;
     if (!c || c.state !== 'running') return;
     const t = c.currentTime, l = c.listener;
@@ -109,6 +136,20 @@ export class Sound {
     this.breath.gain.gain.setTargetAtTime(env * (0.05 + s.effort * 0.13) * (0.12 + 0.88 * s.mask), t, 0.03);
     this.breath.filter.frequency.setTargetAtTime(p < 0.4 ? 1250 : 520, t, 0.05);
     this.room.gain.setTargetAtTime(0.05, t, 0.2);
+    this.house.gain.setTargetAtTime(s.indoors ? 1 : 0.12 + 0.45 * s.door, t, 0.25);
+    this.wind.gain.setTargetAtTime((s.indoors ? 0.02 + 0.05 * s.door : 0.1) * (0.8 + 0.3 * Math.sin(t * 0.37) * Math.sin(t * 0.13)) * (s.van.aboard ? 0.5 : 1), t, 0.4);
+    this.shutter.gain.setTargetAtTime(s.doorMoving ? 0.9 : 0, t, 0.05);
+    const v = this.van, a = Math.abs(s.van.speed), p3 = v.pan;
+    p3.positionX.setTargetAtTime(s.van.pos.x, t, 0.02); p3.positionY.setTargetAtTime(s.van.pos.y + 1, t, 0.02); p3.positionZ.setTargetAtTime(s.van.pos.z, t, 0.02);
+    // Three gears, each climbing from a growl to a whine.
+    const top = [8, 15, 27], gear = a < top[0] ? 0 : a < top[1] ? 1 : 2, from = gear ? top[gear - 1] * 0.55 : 0;
+    const rev = Math.min(1, (a - from) / (top[gear] - from)) * 0.8 + s.van.gas * 0.2, hz = 27 + rev * 62;
+    v.low.frequency.setTargetAtTime(hz, t, 0.07); v.mid.frequency.setTargetAtTime(hz * 1.5, t, 0.07);
+    v.tone.frequency.setTargetAtTime(210 + rev * 520 + s.van.gas * 380, t, 0.08);
+    v.engine.gain.setTargetAtTime(s.van.running ? 0.22 + s.van.gas * 0.2 + rev * 0.1 : 0, t, 0.12);
+    v.road.gain.gain.setTargetAtTime(Math.min(0.55, a * 0.025), t, 0.1); v.road.filter.frequency.setTargetAtTime(180 + a * 26, t, 0.1);
+    v.tyres.gain.gain.setTargetAtTime(s.van.skid > 0.12 ? s.van.skid * 0.85 : 0, t, 0.04); v.tyres.filter.frequency.setTargetAtTime(900 + Math.min(a, 20) * 38, t, 0.05);
+    v.horn.gain.setTargetAtTime(s.van.horn ? 0.42 : 0, t, 0.012);
   }
   /** 0..1 position in the breath, so the visor fogs on the way out. */
   get exhaling() { return this.breathT > 0.4 && this.breathT < 0.88; }

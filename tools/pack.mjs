@@ -14,7 +14,7 @@ writeFileSync(path.join(out, 'START HERE.txt'), `Blue Bear Candy Co.
 2. Open a terminal in this folder.
 3. Type:   node play.mjs
 
-The game opens in your browser. Press Esc and use "Copy invite link" to bring your friend in.
+The game opens in your browser. Pick "Play solo", or "Host for two" and send your friend the invite link.
 Your friend only needs a browser. Keep the terminal open while you play.
 
 To play without the internet link, type:   node play.mjs --solo

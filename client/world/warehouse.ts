@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { VENT_SWITCH } from '../../shared/config';
+import { BOXES, DOOR, VENT_SWITCH } from '../../shared/config';
 import type { WorldState } from '../../shared/protocol';
 import type { Assets } from '../assets';
-import type { Physics } from '../physics';
-import type { Quality } from '../settings';
+import { GROUP, type Physics } from '../physics';
+import type { Graphics } from '../settings';
 import { canvasTexture } from '../textures';
+import { HANDS } from '../render';
 import { Builder } from './build';
 import { StripCurtain, type Pusher } from './curtain';
 import { drawClock, hazardStripes, incidentBoard, label, permit, poster } from './signs';
@@ -61,7 +62,7 @@ export class Warehouse {
     b.finish();
     s.add(b.group);
     this.atmosphere();
-    physics.ready();
+    s.traverse((o) => { if ((o as THREE.Light).isLight) o.layers.enable(HANDS); });
   }
 
   // ---- building ----
@@ -72,12 +73,20 @@ export class Warehouse {
     b.box(floor, 0, -0.2, 0, X * 2 + 0.6, 0.2, Z * 2 + 0.6, { tile: 3.4, solid: true, shadow: false });
     b.box(dark, 0, H, 0, X * 2 + 0.6, 0.15, Z * 2 + 0.6, { tile: 2.4, solid: true });
     const lower = 2.6;
-    for (const [x, z, w, d] of [[0, Z + 0.15, X * 2 + 0.6, 0.3], [-X - 0.15, 0, 0.3, Z * 2], [X + 0.15, 0, 0.3, Z * 2], [0, -Z - 0.15, X * 2 + 0.6, 0.3]]) {
+    for (const [x, z, w, d] of [[0, Z + 0.15, X * 2 + 0.6, 0.3], [X + 0.15, 0, 0.3, Z * 2], [0, -Z - 0.15, X * 2 + 0.6, 0.3]]) {
       b.box(wall, x, 0, z, w, lower, d, { tile: 2.6 });
       const north = z < -Z;
       if (!north) b.box(tin, x, lower, z, w, H - lower, d, { tile: 2 });
       b.physics.box(x, H / 2, z, w, H, d);
     }
+    // West wall, with a hole for the roller door.
+    const dw = DOOR.halfWidth, side = Z - dw, wx = -X - 0.15;
+    for (const s of [-1, 1]) {
+      const z = s * (dw + side / 2);
+      b.box(wall, wx, 0, z, 0.3, lower, side, { tile: 2.6 }); b.box(tin, wx, lower, z, 0.3, H - lower, side, { tile: 2 });
+      b.physics.box(wx, H / 2, z, 0.3, H, side);
+    }
+    b.box(tin, wx, DOOR.height, 0, 0.3, H - DOOR.height, dw * 2, { tile: 2, solid: true });
     // North wall is built around the two fan openings.
     const holes = this.fanSpots.map((f) => f.x), r = 0.86, y0 = 4.1 - r, y1 = 4.1 + r;
     b.box(tin, 0, lower, -Z - 0.15, X * 2 + 0.6, y0 - lower, 0.3, { tile: 2 });
@@ -316,11 +325,9 @@ export class Warehouse {
 
   private bay(b: Builder) {
     // Roller door, wide enough for a van.
-    const slats = b.pbr('painted_metal_shutter', { color: 0xb9c1c4, metal: 0.4 }), rail = b.pbr('rusty_painted_metal', { color: 0x59636b });
-    b.box(slats, -X + 0.04, 0, 0, 0.06, 3.3, 3.9, { tile: 1.9 });
+    const rail = b.pbr('rusty_painted_metal', { color: 0x59636b });
     for (const z of [-2.02, 2.02]) b.box(rail, -X + 0.09, 0, z, 0.2, 3.5, 0.16);
     b.box(rail, -X + 0.2, 3.3, 0, 0.42, 0.44, 4.3);
-    b.box(rail, -X + 0.1, 0, 0, 0.07, 0.09, 3.88);
     this.stripes(b, -8.2, -2.5, 6.4, 0.16); this.stripes(b, -8.2, 2.5, 6.4, 0.16); this.stripes(b, -5.02, 0, 0.16, 5.0);
     const paint = new THREE.MeshStandardMaterial({
       map: canvasTexture(1024, 256, (g, w, h) => {
@@ -330,7 +337,10 @@ export class Warehouse {
       }), transparent: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2,
     });
     const m = b.mesh(new THREE.PlaneGeometry(4, 1).rotateX(-Math.PI / 2), paint, -8.2, 0.004, 0, Math.PI / 2, false); m.renderOrder = 1;
-    this.sign(b, label(['LOADING BAY', 'VAN IS AT THE SHOP. PROBABLY.'], '#e9e9e4', '#17181a', 800, 220), -X + 0.02, 4.1, 0, Math.PI / 2, 2.2, 0.6);
+    this.sign(b, label(['LOADING BAY', 'HONK TWICE IF IT IS NOT CANDY'], '#e9e9e4', '#17181a', 800, 220), -X + 0.02, 4.1, 0, Math.PI / 2, 2.2, 0.6);
+    // Where finished boxes wait.
+    const h = BOXES.home;
+    this.stripes(b, h[0].x, (h[0].z + h[h.length - 1].z) / 2 - 1.5, 1.0, 0.1); this.stripes(b, h[0].x, (h[0].z + h[h.length - 1].z) / 2 + 1.5, 1.0, 0.1);
     b.prop('security_camera_01', { x: -X + 0.32, y: 3.7, z: 3.2, yaw: 2.2 });
   }
 
@@ -501,8 +511,8 @@ export class Warehouse {
     b.mesh(g, new THREE.MeshStandardMaterial({ map: this.stripeTex, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }), x, 0.004, z, 0, false);
   }
 
-  setQuality(q: Quality) {
-    const size = { low: 512, medium: 1024, high: 2048 }[q], count = { low: 0, medium: 2, high: 3 }[q];
+  setGraphics(q: Graphics) {
+    const size = [512, 1024, 1024, 2048][q.shadows], count = [0, 2, 3, 3][q.shadows];
     // Clean room first: that is where the interesting shadows are.
     [...this.shadowLights].sort((a, b) => b.position.x - a.position.x).forEach((l, i) => {
       l.castShadow = i < count;
@@ -510,9 +520,9 @@ export class Warehouse {
       l.shadow.map?.dispose();
       (l.shadow as { map: unknown }).map = null;
     });
-    this.extraLights.forEach((l) => { l.visible = q !== 'low'; });
-    this.cones.forEach((c) => { c.visible = q !== 'low'; });
-    this.dust.visible = q !== 'low';
+    this.extraLights.forEach((l) => { l.visible = q.detail > 0; });
+    this.cones.forEach((c) => { c.visible = q.detail > 0; });
+    this.dust.visible = q.detail > 0;
   }
 
   // ---- every frame ----
@@ -560,7 +570,7 @@ export class Warehouse {
   /** Something solid between two points? Used to muffle sound and hide name tags. */
   blocked(a: THREE.Vector3, b: THREE.Vector3) {
     const d = b.clone().sub(a), len = d.length();
-    return this.physics.ray(a, d.divideScalar(len || 1), len - 0.2) !== null;
+    return this.physics.ray(a, d.divideScalar(len || 1), len - 0.2, undefined, GROUP.sight) !== null;
   }
 }
 
