@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blue Bear Candy Co.</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='%231d5bff'%3E%3Ccircle cx='9' cy='8' r='4'/%3E%3Ccircle cx='23' cy='8' r='4'/%3E%3Ccircle cx='16' cy='12' r='8'/%3E%3Cellipse cx='16' cy='23' rx='9' ry='8'/%3E%3C/g%3E%3C/svg%3E" />
+</head>
+<body>
+  <canvas id="view" tabindex="-1"></canvas>
+
+  <div id="hud" hidden>
+    <div id="dot"></div>
+    <div id="prompt" role="status"></div>
+    <div id="tags"></div>
+    <div id="line"></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </div>
+
+  <main id="desk">
+    <form id="card" autocomplete="off">
+      <header>
+        <p class="form-no">Form 213-A<span>Night shift</span></p>
+        <h1>Blue Bear<br />Candy Co.</h1>
+      </header>
+      <div id="loading"><div id="bar"></div><p id="loadtext">Unlocking the warehouse</p></div>
+
+      <section id="clockin" hidden>
+        <label class="row">Employee name<input id="name" maxlength="16" placeholder="Employee" spellcheck="false" /></label>
+        <button type="button" id="create" class="main">Open a new warehouse</button>
+        <div class="join">
+          <label class="row">Friend's room code<input id="code" maxlength="4" placeholder="ABCD" spellcheck="false" autocapitalize="characters" /></label>
+          <button type="submit" id="join">Join</button>
+        </div>
+        <p id="error" role="alert"></p>
+      </section>
+
+      <section id="paused" hidden>
+        <div class="room"><span>Room code</span><strong id="roomcode"></strong><button type="button" id="copy">Copy invite link</button></div>
+        <ul id="crew"></ul>
+        <button type="button" id="resume" class="main">Back to work</button>
+        <button type="button" id="leave">Clock out</button>
+      </section>
+
+      <details id="settings" hidden>
+        <summary>Settings</summary>
+        <label class="row">Mouse sensitivity<input id="s-sens" type="range" min="0.2" max="3" step="0.05" /><output></output></label>
+        <label class="row">Field of view<input id="s-fov" type="range" min="70" max="110" step="1" /><output></output></label>
+        <label class="row">Volume<input id="s-vol" type="range" min="0" max="1" step="0.05" /><output></output></label>
+        <label class="row">Graphics<select id="s-quality"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+        <label class="row check">Camera shake<input id="s-shake" type="checkbox" /></label>
+        <label class="row check">Invert look up and down<input id="s-invert" type="checkbox" /></label>
+      </details>
+      <details id="controls" hidden>
+        <summary>Controls</summary>
+        <dl>
+          <dt>WASD</dt><dd>Move</dd><dt>Shift</dt><dd>Sprint</dd><dt>Space</dt><dd>Jump</dd><dt>C</dt><dd>Crouch</dd>
+          <dt>E</dt><dd>Use</dd><dt>R</dt><dd>Respirator on or off</dd><dt>Q</dt><dd>Mark a spot</dd><dt>1 2 3</dt><dd>Wave, point, dance</dd><dt>Esc</dt><dd>This card</dd>
+        </dl>
+      </details>
+      <footer>We make candy.</footer>
+    </form>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

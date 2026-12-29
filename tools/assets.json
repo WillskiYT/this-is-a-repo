@@ -1,0 +1,41 @@
+{
+  "models": {
+    "steel_frame_shelves_01": 4000,
+    "steel_frame_shelves_03": 4000,
+    "barrel_03": 3000,
+    "plastic_crate_02": 3000,
+    "cardboard_box_01": 1500,
+    "industrial_pastic_container": 4000,
+    "hand_truck": 6000,
+    "metal_tool_chest": 6000,
+    "WetFloorSign_01": 1500,
+    "power_box_01": 5000,
+    "korean_fire_extinguisher_01": 4000,
+    "chemistry_set": 14000,
+    "pot_enamel_01": 3000,
+    "metal_office_desk": 5000,
+    "industrial_storage_cart": 6000,
+    "portable_generator": 9000,
+    "clipboard": 2000,
+    "trashbag": 3000,
+    "propane_tank": 4000,
+    "security_camera_01": 3000,
+    "classic_laptop": 4000,
+    "rubber_duck_toy": 2000,
+    "wooden_crate_02": 3000,
+    "old_tyre": 2500,
+    "utility_box_01": 4000,
+    "cement_bag": 2500
+  },
+  "textures": [
+    "concrete_floor_worn_001",
+    "concrete_wall_008",
+    "corrugated_iron_02",
+    "painted_metal_shutter",
+    "rusty_painted_metal",
+    "blue_metal_plate"
+  ],
+  "hdris": [
+    "empty_warehouse_01"
+  ]
+}
