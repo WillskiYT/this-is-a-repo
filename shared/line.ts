@@ -25,11 +25,22 @@ export interface Tray {
 }
 /** What someone at a post is doing: two positions, and whether they hold the button. */
 export interface Work { x: number; y: number; on: boolean }
+/** The chemistry bench. Vials are numbers into `LINE.lab.vials`. */
+export interface Lab {
+  /** The card: which vials, in this order. */
+  want: number[]; got: number[];
+  /** How much of the vial in hand is out, and how far the flask is swirled, 0 to 1. */
+  dose: number; swirl: number;
+  /** Scoops of finished Regret Extract on the shelf. */
+  stock: number;
+}
 export interface Line {
   batch: number;
   recipe: Record<Ingredient, number>;
+  /** Scoops in the vat. Poured by hand, so hardly ever a whole number. */
   have: Record<Ingredient, number>;
   phase: 'mix' | 'cook' | 'pour';
+  lab: Lab;
   gas: number; heat: number; stir: number; progress: number;
   /** Shares of quality lost, 0 to 1. */
   burnt: number; dirt: number;
@@ -37,6 +48,8 @@ export interface Line {
   volume: number;
   clamp: 'off' | 'on' | 'jam';
   posts: (Post | null)[]; work: Work[]; hands: Hand[]; clean: boolean[];
+  /** Scoops left in the sack, tub or bottle each player holds. */
+  left: number[];
   /** Nobody else is here, so the props that replace a second person are allowed. */
   alone: boolean;
   trays: Tray[];
@@ -48,10 +61,10 @@ export interface Line {
   /** Bags in every box, and the sum of their quality. */
   packs: { n: number; q: number }[];
 }
-export type Act = 'suit' | 'take' | 'back' | 'tip' | 'drain' | 'clamp' | 'mould' | 'place' | 'lift' | 'bin' | 'box' | 'post';
-export const ACTS: readonly Act[] = ['suit', 'take', 'back', 'tip', 'drain', 'clamp', 'mould', 'place', 'lift', 'bin', 'box', 'post'];
+export type Act = 'suit' | 'take' | 'back' | 'drain' | 'clamp' | 'mould' | 'place' | 'lift' | 'bin' | 'box' | 'post';
+export const ACTS: readonly Act[] = ['suit', 'take', 'back', 'drain', 'clamp', 'mould', 'place', 'lift', 'bin', 'box', 'post'];
 /** Things worth telling the players about. */
-export type Note = 'dirty' | 'mask' | 'boil' | 'jam' | 'cooked' | 'spill' | 'ready' | 'hard' | 'bag' | 'packed' | 'batch' | 'extra' | 'returned' | 'unfinished' | 'steady';
+export type Note = 'dirty' | 'mask' | 'boil' | 'jam' | 'cooked' | 'spill' | 'ready' | 'hard' | 'bag' | 'packed' | 'batch' | 'extra' | 'returned' | 'unfinished' | 'steady' | 'fizz' | 'brewed' | 'vial';
 
 type P = { x: number; y: number; z: number };
 export interface Offer { act: Act; n: number; at: P; text: string }
@@ -63,8 +76,17 @@ export const trayAt = (l: Line, at: Spot) => l.trays.findIndex((t) => t.at === a
 export const isFull = (t: Tray) => t.lanes.every((v) => v >= LINE.pour.full);
 /** Still accepting ingredients? */
 export const mixing = (l: Line) => l.phase !== 'pour' && l.progress < LINE.cook.closed;
-export const missing = (l: Line) => INGREDIENTS.map((i) => [i, l.recipe[i] - l.have[i]] as const).filter(([, n]) => n > 0);
-export const mistakes = (l: Line) => sum(INGREDIENTS.map((i) => Math.abs(l.recipe[i] - l.have[i])));
+export const missing = (l: Line) => INGREDIENTS.map((i) => [i, l.recipe[i] - l.have[i]] as const).filter(([, n]) => n > LINE.recipe.slack);
+export const mistakes = (l: Line) => sum(INGREDIENTS.map((i) => Math.max(0, Math.abs(l.recipe[i] - l.have[i]) - LINE.recipe.slack)));
+/** Enough in the vat to light the gas under it. A little short is fine: nobody pours to the gram. */
+export const enough = (l: Line) => scoops(l.have) >= LINE.recipe.need - INGREDIENTS.length * LINE.recipe.slack;
+const tipped = (seconds: number) => Math.max(0, seconds - LINE.tip.seconds);
+/** Scoops that have come out after tipping for this long. The same on every computer, like the weight of a bag. */
+export const poured = (i: Ingredient, seconds: number) => { const { rate, lumps, beat } = LINE.tip[i], t = tipped(seconds); return rate * (t - (lumps * Math.sin(beat * t)) / beat); };
+/** How hard it comes out right now, about 0 to 2. */
+export const gush = (i: Ingredient, seconds: number) => { const { lumps, beat } = LINE.tip[i], t = tipped(seconds); return t > 0 ? 1 - lumps * Math.cos(beat * t) : 0; };
+/** May this player pour what they hold into the vat? Distance is for others to check. */
+export const canPour = (l: Line, slot: number) => typeof l.hands[slot] === 'string' && mixing(l) && scoops(l.have) < LINE.recipe.max && l.left[slot] > 0;
 export const batchQuality = (l: Line) => 100 * Math.max(0, 1 - mistakes(l) * LINE.recipe.wrong) * (1 - l.burnt) * (1 - l.dirt);
 /** What a tray is worth when it is bagged now. */
 export const trayQuality = (t: Tray) => Math.max(0, t.q - (1 - t.cool) * LINE.cool.sticky - Math.min(LINE.cool.hardMost, Math.max(0, t.age - LINE.cool.graceSeconds) * LINE.cool.hardPerSecond));
@@ -90,13 +112,24 @@ export function newRecipe(random: () => number): Record<Ingredient, number> {
   return r;
 }
 
+/** Another card for the chemistry bench. */
+export function newCard(random: () => number) {
+  const left = LINE.lab.vials.map((_, i) => i);
+  return Array.from({ length: LINE.lab.order }, () => left.splice(Math.min(left.length - 1, Math.floor(random() * left.length)), 1)[0]);
+}
+/** At the bench, `Work.x` says which vial is in hand. */
+export const vialAt = (x: number) => Math.min(LINE.lab.vials.length - 1, Math.max(0, Math.round(((x + 1) / 2) * (LINE.lab.vials.length - 1))));
+export const vialX = (i: number) => (i / (LINE.lab.vials.length - 1)) * 2 - 1;
+/** All vials are in: time to swirl. */
+export const swirling = (l: Line) => l.lab.got.length >= LINE.lab.order;
+
 export const none = (): Record<Ingredient, number> => ({ sugar: 0, wobble: 0, blue: 0, regret: 0 });
 export const idle = (): Work => ({ x: 0, y: 0, on: false });
 export const emptyTray = (): Tray => ({ at: 'stack', lanes: Array(LINE.pour.lanes).fill(0), cool: 0, age: 0, q: 0, bags: 0 });
 /** The line as a shift finds it: cold, clean, and with a little left over from last night. */
 export const newLine = (random: () => number = Math.random): Line => ({
-  batch: 1, recipe: newRecipe(random), have: none(), phase: 'mix', gas: 0, heat: 0, stir: 0, progress: 0, burnt: 0, dirt: 0, volume: 0, clamp: 'off',
-  posts: [null, null], work: [idle(), idle()], hands: [null, null], clean: [false, false], alone: true,
+  batch: 1, recipe: newRecipe(random), have: none(), phase: 'mix', lab: { want: newCard(random), got: [], dose: 0, swirl: 0, stock: 0 }, gas: 0, heat: 0, stir: 0, progress: 0, burnt: 0, dirt: 0, volume: 0, clamp: 'off',
+  posts: [null, null], work: [idle(), idle()], hands: [null, null], left: [0, 0], clean: [false, false], alone: true,
   trays: Array.from({ length: LINE.trays }, emptyTray), slide: 0, spilt: 0, flow: (LINE.bag.flow[0] + LINE.bag.flow[1]) / 2,
   packs: BOXES.home.map((_, i) => (i < LINE.leftovers ? { n: LINE.bag.perBox, q: LINE.leftoverQuality * LINE.bag.perBox } : { n: 0, q: 0 })),
 });
@@ -109,8 +142,8 @@ export function offers(l: Line, slot: number, box: boolean, atScale: number): Of
   if (!l.clean[slot]) add('suit', S.suit, 'Suit up: clean gloves');
   const total = scoops(l.have), under = trayAt(l, 'spout'), open = mixing(l) && total < LINE.recipe.max;
   if (typeof hand === 'string') {
-    if (open) add('tip', S.vat, `Tip in the ${NAMES[hand]}`);
     add('back', S[hand], `Put the ${NAMES[hand]} back`);
+    if (open) INGREDIENTS.forEach((i, n) => { if (i !== hand && (i !== 'regret' || l.lab.stock > 0)) add('take', S[i], `Swap for ${NAMES[i]}`, n); });
     return out;
   }
   if (typeof hand === 'number') {
@@ -126,10 +159,11 @@ export function offers(l: Line, slot: number, box: boolean, atScale: number): Of
     }
     return out;
   }
-  if (open) INGREDIENTS.forEach((i, n) => add('take', S[i], `Take ${NAMES[i]}`, n));
+  if (open) INGREDIENTS.forEach((i, n) => { if (i !== 'regret' || l.lab.stock > 0) add('take', S[i], `Take ${NAMES[i]}`, n); });
   if (trayAt(l, 'stack') >= 0) add('mould', S.mould, 'Take an empty mould');
   const post = (p: Post, text: string) => { if (!l.posts.includes(p)) add('post', POSTS[p].at, text, POST_NAMES.indexOf(p)); };
-  const ready = total >= LINE.recipe.need;
+  if (!l.lab.stock) post('lab', 'Mix Regret Extract');
+  const ready = enough(l);
   if (ready || l.gas > 0) post('valve', 'Work the gas');
   if (ready && l.phase !== 'pour') {
     if (l.clamp === 'off') post('stir', 'Stir the vat');
@@ -153,6 +187,8 @@ export function offers(l: Line, slot: number, box: boolean, atScale: number): Of
 }
 
 export interface Task { text: string; /** 0 a normal step, 1 soon, 2 right now. */ level: 0 | 1 | 2 }
+/** Scoops as people say them: 2, or 1.4. */
+export const amount = (n: number) => String(Math.round(n * 10) / 10);
 const list = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
 /** What this player should know, most urgent first. */
 export function tasks(l: Line, slot: number, box: boolean, atScale: number, fans: boolean): Task[] {
@@ -175,9 +211,11 @@ export function tasks(l: Line, slot: number, box: boolean, atScale: number, fans
     if (!under) say('Set a mould under the spout');
     else if (isFull(under)) say('Take the full tray to the rack');
     else say(l.alone ? 'Open the tap, slide the tray to fill all three lanes' : 'One on the tap, one holding the tray');
-  } else if (scoops(l.have) < LINE.recipe.need || (l.phase === 'mix' && short.length && scoops(l.have) < LINE.recipe.max)) {
-    if (typeof hand === 'string') say(`Tip the ${NAMES[hand]} into the vat`);
-    else say(`Vat needs ${short.length ? list(short.map(([i, n]) => `${n} ${NAMES[i]}`)) : 'more of anything'}`);
+  } else if (!enough(l) || (l.phase === 'mix' && short.length && scoops(l.have) < LINE.recipe.max)) {
+    const want = typeof hand === 'string' && short.find(([i]) => i === hand);
+    if (l.lab.stock <= 0 && short.some(([i]) => i === 'regret') && !l.hands.includes('regret') && !l.posts.includes('lab')) say('Mix Regret Extract at the chemistry bench');
+    if (want) say(`Pour ${amount(want[1])} ${NAMES[want[0]]} into the vat`);
+    else say(`Vat needs ${short.length ? list(short.map(([i, n]) => `${amount(n)} ${NAMES[i]}`)) : 'more of anything'}`);
   } else if (l.heat < low && l.gas < 0.3) say(l.alone ? (l.clamp === 'off' ? 'Clip the paddle to the motor' : 'Work the gas') : 'One stirs, one works the gas');
   else say(`Cooking, ${Math.floor(l.progress * 100)}%. Keep it in the green and stirred`);
   if (box) out.length = Math.min(out.length, 2);

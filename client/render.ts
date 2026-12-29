@@ -119,6 +119,8 @@ export class Renderer {
   readonly gl: THREE.WebGLRenderer;
   readonly camera = new THREE.PerspectiveCamera(78, 1, 0.07, 420);
   readonly lens: ShaderPass;
+  /** Runs right before the picture is drawn, for things that draw into textures. */
+  first: ((dt: number) => void) | null = null;
   private composer!: EffectComposer;
   private bloom: UnrealBloomPass;
   private graphics!: Graphics;
@@ -170,6 +172,7 @@ export class Renderer {
   /** `scenes`: farthest first; the camera and hands belong to the last one. */
   render(dt: number, scenes: THREE.Scene[], view: { mask: number; fog: number; foul: number }, opening: THREE.Box3 | null = null) {
     this.world.scenes = scenes; this.world.opening = opening;
+    this.first?.(dt);
     const u = this.lens.uniforms;
     u.uTime.value = (u.uTime.value + dt) % 600; u.uMask.value = view.mask; u.uFog.value = view.fog; u.uFoul.value = view.foul;
     this.gl.info.reset();

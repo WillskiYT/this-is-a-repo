@@ -36,6 +36,18 @@ function workerMaterials(src: THREE.Object3D) {
   return suitMats;
 }
 
+const ownMats = new Map<THREE.Material, THREE.Material>();
+/** The same material for your own arms. They sit right at the eye, so a lamp overhead must never blow them out. */
+function ownMaterial(m: THREE.Material) {
+  let o = ownMats.get(m);
+  if (!o) {
+    ownMats.set(m, (o = m.clone()));
+    o.onBeforeCompile = (s) => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `#include <opaque_fragment>
+      { float peak = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b)), over = max(0., peak - .32); gl_FragColor.rgb *= (min(peak, .32) + over / (1. + over / .4)) / max(peak, 1e-4); }`); };
+  }
+  return o;
+}
+
 const FINGERS = ['f_index', 'f_middle', 'f_ring', 'f_pinky', 'thumb'];
 
 /** A posed copy of the worker model. */
@@ -47,7 +59,7 @@ class Rig {
   private bones = new Map<string, THREE.Bone>();
   private rest = new Map<THREE.Bone, THREE.Quaternion>();
 
-  constructor(gltf: GLTF, part: 'Worker' | 'Arms') {
+  constructor(gltf: GLTF, private part: 'Worker' | 'Arms') {
     const model = clone(gltf.scene);
     const mats = workerMaterials(gltf.scene), drop: THREE.Object3D[] = [];
     model.traverse((o) => {
@@ -57,6 +69,7 @@ class Rig {
       if (m.name !== part && !m.parent?.name.startsWith(part) && !m.name.startsWith(part)) { drop.push(m); return; }
       const name = (m.material as THREE.Material).name;
       m.material = mats.get(name) ?? m.material;
+      if (part === 'Arms') m.material = ownMaterial(m.material as THREE.Material);
       m.frustumCulled = false;
       m.castShadow = m.receiveShadow = part === 'Worker';
       this.meshes.set(name, m);
@@ -113,11 +126,23 @@ class Rig {
       b.quaternion.slerp(this.rest.get(b)!, k);
     }
   }
+  /** Fingers wrapped round something, the way they are when running. */
+  private fist: Map<THREE.Bone, THREE.Quaternion> | null = null;
+  close(side: 'L' | 'R', k: number) {
+    if (!this.fist) {
+      this.fist = new Map();
+      const now = new Map([...this.bones.values()].map((b) => [b, b.quaternion.clone()] as const)), w = [...this.actions.values()].map((a) => a.weight);
+      this.actions.forEach((a, n) => { a.weight = n === 'jog' ? 1 : 0; }); this.mixer.update(0);
+      for (const s of ['L', 'R']) for (const f of FINGERS) for (const n of ['01', '02', '03']) { const b = this.bone(`${f}${n}${s}`); this.fist.set(b, b.quaternion.clone()); }
+      [...this.actions.values()].forEach((a, i) => { a.weight = w[i]; }); now.forEach((q, b) => b.quaternion.copy(q));
+    }
+    for (const f of FINGERS) for (const n of ['01', '02', '03']) { const b = this.bone(`${f}${n}${side}`); b.quaternion.slerp(this.fist.get(b)!, k); }
+  }
   private gloves = false;
   setGloves(clean: boolean) {
     const m = this.meshes.get('rubber');
     if (!m || clean === this.gloves) return;
-    this.gloves = clean; m.material = suitMats!.get(clean ? 'clean' : 'rubber')!;
+    this.gloves = clean; const mat = suitMats!.get(clean ? 'clean' : 'rubber')!; m.material = this.part === 'Arms' ? ownMaterial(mat) : mat;
   }
   setTime(n: string, t: number) { this.actions.get(n)!.time = t; }
   weight(n: string, w: number) { this.actions.get(n)!.weight = w; }
@@ -316,7 +341,7 @@ export class FirstPersonArms {
   /**
    * `hands`: where to hold on, in camera space. `look`: how the head is turned in the seat, so the body stays facing forwards.
    */
-  update(dt: number, speed: number, grounded: boolean, stepPhase: number, hold?: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number }) {
+  update(dt: number, speed: number, grounded: boolean, stepPhase: number, hold?: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number; close?: number }) {
     const r = this.rig;
     this.idle += dt;
     this.use = Math.max(0, this.use - dt * 2.6);
@@ -351,7 +376,7 @@ export class FirstPersonArms {
       0.02 - reach * 0.1 - (this.emote && this.emote !== 'dance' ? this.emoteW : 0) * 0.3,
     );
   }
-  private grip(hold: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number }) {
+  private grip(hold: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number; close?: number }) {
     const r = this.rig;
     if (hold.look) this.hold.quaternion.copy(hold.look).invert(); else this.hold.quaternion.identity();
     this.hold.position.set(0, -PLAYER.eye + 0.1, hold.look ? 0.1 : 0.04).applyQuaternion(this.hold.quaternion);
@@ -361,6 +386,7 @@ export class FirstPersonArms {
       const k = i ? 1 : -1, at = hold.hands ? hold.hands[i].clone() : new THREE.Vector3(k * 0.17, -0.72, -0.42).applyQuaternion(this.hold.quaternion);
       r.grab(side, this.root.localToWorld(at), new THREE.Vector3(k * 0.8, -1, 0.1).applyQuaternion(q), 1);
       r.open(side, hold.open ?? (hold.look ? 0.12 : 0.85));
+      if (hold.close) r.close(side, hold.close);
     });
   }
   private pose(side: 'L' | 'R', sign: number, lift: number, reach: number) {

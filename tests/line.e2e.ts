@@ -3,7 +3,7 @@ import { LINE, POSTS } from '../shared/config';
 import { packed, trayQuality } from '../shared/line';
 import { ADDRESSES } from '../shared/town';
 import { click, free, play, text, until, wait } from './browser';
-import { autopilot, blind, emptyBox, homes, leave, lift, line, mould, post, scoop, suitUp, toTable } from './hands';
+import { autopilot, blind, emptyBox, homes, isMixed, leave, lift, line, mould, post, scoop, suitUp, toTable } from './hands';
 
 void play('Line, two players', async ({ browser, open, check }) => {
   const [a, b] = await Promise.all([open('A', await browser.newContext()), open('B', await browser.newContext())]);
@@ -16,9 +16,10 @@ void play('Line, two players', async ({ browser, open, check }) => {
   // --- suit up and mix, both at once ---
   await Promise.all([suitUp(a, 0), suitUp(b, 1)]);
   check('clean gloves show for both', (await until(a, '__game.line.clean[1]')) && (await until(b, '__game.line.clean[0]')));
-  const { recipe } = await line(a), jobs = (['sugar', 'wobble', 'blue', 'regret'] as const).flatMap((i) => Array(recipe[i]).fill(i) as (typeof i)[]);
-  await Promise.all([a, b].map(async (p, slot) => { for (const [n, i] of jobs.entries()) if (n % 2 === slot) { await scoopSafe(p, slot, i); } }));
-  check('the vat holds exactly the recipe', await until(a, `JSON.stringify(__game.line.have) === '${JSON.stringify(recipe)}'`), (await line(a)).have);
+  const { recipe } = await line(a);
+  await Promise.all([a, b].map(async (p, slot) => { for (const i of slot ? (['regret', 'blue'] as const) : (['sugar', 'wobble'] as const)) await scoop(p, slot, i, recipe[i]); }));
+  check('poured by hand, the vat holds the recipe', isMixed(await line(a)), { recipe, have: (await line(a)).have });
+  check('and both screens agree', JSON.stringify((await line(a)).have) === JSON.stringify((await line(b)).have));
 
   // --- cook: one stirs, one works the gas ---
   await Promise.all([post(a, 0, 'stir', 'Stir the vat'), post(b, 1, 'valve', 'Work the gas')]);
@@ -68,10 +69,4 @@ void play('Line, two players', async ({ browser, open, check }) => {
   await mould(b, 1); await post(b, 1, 'tray', 'Hold the tray under the spout');
   await b.close();
   check('a friend who drops out frees their post', await until(a, '__game.line.posts[1] === null', 20000));
-
-  /** Two people may reach for the same thing in the same moment. The second simply tries again. */
-  async function scoopSafe(p: any, slot: number, i: (typeof jobs)[number]) {
-    const had = (await line(p)).have[i];
-    await scoop(p, slot, i).catch(async (e) => { const l2 = await line(p); if (l2.hands[slot] !== null || l2.have[i] <= had) throw e; });
-  }
 });

@@ -60,7 +60,7 @@ A night so far: make candy (below), pack it, open the roller door and the back d
 Press **E** to take a post, and again to leave it. The list on the left says what the line needs; red means now.
 
 1. **Suit up:** take clean gloves by the breaker. They get dirty outside. Dirty gloves, or no respirator, cost quality.
-2. **Mix:** carry the ingredients on the screen to the vat. Wrong scoops cost quality; the vat can be drained.
+2. **Mix:** carry the ingredients on the screen to the vat, then hold the left button to tip them in and let go at the number. Too much or too little costs quality; the vat can be drained. **Regret Extract** you mix yourself at the chemistry bench: choose vials with **A** and **D** (or by looking), pour them in the order on the card, then swirl the flask with the mouse. A wrong vial fizzes over and you start again.
 3. **Cook, two people:** one moves the mouse in circles to stir. The other turns the gas with **A** and **D** and is the only one who sees the dial. The gas supply wavers.
 4. **Pour, two people:** set a mould under the spout. One holds the left button at the tap, the other slides the tray with **A** and **D** until all three lanes are full. A vat fills three trays.
 5. **Cool:** slide the tray into the rack. Keep the fans on, and fetch it before it goes hard.

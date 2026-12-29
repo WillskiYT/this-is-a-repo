@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOXES, DOOR, LINE, POSTS, STATIONS } from '../shared/config';
-import { ACTS, bagScore, bagWeight, boxGrade, grade, INGREDIENTS, isFull, missing, newRecipe, offers, packed, POST_NAMES, scoops, tasks, trayAt, type Act, type Note, type Post } from '../shared/line';
+import { ACTS, bagScore, bagWeight, batchQuality, boxGrade, canPour, enough, grade, gush, INGREDIENTS, isFull, missing, mistakes, newCard, newRecipe, offers, packed, POST_NAMES, poured, scoops, swirling, tasks, trayAt, vialX, type Act, type Ingredient, type Note, type Post } from '../shared/line';
 import { FLAG, pack, parseClientMsg, SIM_VAN, type ServerMsg } from '../shared/protocol';
 import { startFrame } from '../shared/start';
 import { Room } from '../server/rooms';
@@ -26,10 +26,21 @@ function shift(players = 2, seed = 5) {
   const post = (s: number, p: Post | null) => act(s, 'post', p ? POST_NAMES.indexOf(p) : -1);
   const work = (s: number, x: number, on = false, v = 0) => r.handle(s, { t: 'work', x, y: 0, on, v });
   const run = (sec: number, each?: () => void) => { for (let i = 0; i < Math.round(sec * 10); i++) { each?.(); r.tick(0.1); } };
-  const mix = (s: number, flags = 0) => { for (const i of INGREDIENTS) while (l.recipe[i] > l.have[i]) { act(s, 'take', INGREDIENTS.indexOf(i), flags); act(s, 'tip', 0, flags); } };
+  /** Pours this many scoops of what they hold, letting go at the right moment. */
+  const tip = (s: number, amount: number, flags = 0) => {
+    const i = l.hands[s] as Ingredient; let sec = 0; while (poured(i, sec) < amount) sec += 0.01;
+    go(s, STATIONS.vat.x, STATIONS.vat.z, flags); work(s, 0, true); run(Math.floor(sec * 10) / 10); work(s, 0, false, sec);
+  };
+  /** Follows the card at the chemistry bench. */
+  const brew = (s: number) => {
+    post(s, 'lab');
+    for (let i = 0; i < LINE.lab.order; i++) { const x = vialX(l.lab.want[i]); work(s, x, false); work(s, x, true); run(LINE.lab.pourSeconds + 0.15); }
+    work(s, 0, false, 1); run(LINE.lab.swirlSeconds + 0.2);
+  };
+  const mix = (s: number, flags = 0) => { for (const i of INGREDIENTS) while (l.recipe[i] - l.have[i] > LINE.recipe.slack) { if (i === 'regret' && !l.lab.stock) brew(s); else act(s, 'take', INGREDIENTS.indexOf(i), flags); tip(s, Math.min(LINE.tip.hold, l.recipe[i] - l.have[i]), flags); if (l.hands[s]) act(s, 'back', 0, flags); } };
   /** Keeps the needle in the green like a careful person would. */
   const gas = (s: number) => { const aim = l.phase === 'pour' ? -1 : (LINE.heat.low + LINE.heat.high) / 2 / LINE.gas.power + (0.645 - l.heat) * 1.2; work(s, 0, false, Math.abs(aim - l.gas) < 0.03 ? 0 : Math.sign(aim - l.gas)); };
-  return { r, l, got, notes, go, can, act, post, work, run, mix, gas, atScale };
+  return { r, l, got, notes, go, can, act, post, work, run, tip, brew, mix, gas, atScale };
 }
 type Shift = ReturnType<typeof shift>;
 
@@ -107,12 +118,12 @@ describe('a batch from start to finish', () => {
 
 describe('what goes wrong', () => {
   it('costs quality to handle candy with dirty gloves or without a respirator', () => {
-    const t = shift(1); t.mix(0); expect(t.notes('dirty').length).toBe(LINE.recipe.need); expect(t.l.dirt).toBeCloseTo(LINE.dirtWorst);
-    const u = shift(1); u.act(0, 'suit'); u.mix(0, FLAG.maskOff); expect(u.notes('mask').length).toBe(LINE.recipe.need); expect(u.l.dirt).toBeGreaterThan(0.3);
+    const t = shift(1); t.mix(0); expect(t.notes('dirty').length).toBeGreaterThan(2); expect(t.l.dirt).toBeGreaterThan(0.35);
+    const u = shift(1); u.act(0, 'suit'); u.mix(0, FLAG.maskOff); expect(u.notes('mask').length).toBe(t.notes('dirty').length); expect(u.l.dirt).toBeCloseTo(u.notes('mask').length * LINE.dirt);
   });
   it('counts wrong scoops, warns about them, and draining starts over', () => {
     const t = shift(1); t.act(0, 'suit');
-    for (let i = 0; i <= t.l.recipe.sugar; i++) { t.act(0, 'take', 0); t.act(0, 'tip'); }
+    for (let n = t.l.recipe.sugar + 1; n > 0; n -= LINE.tip.hold) { t.act(0, 'take', 0); t.tip(0, Math.min(LINE.tip.hold, n)); if (t.l.hands[0]) t.act(0, 'back'); }
     expect(t.notes('extra').length).toBe(1);
     const recipe = { ...t.l.recipe }; expect(t.act(0, 'drain')).toBe(true); expect(scoops(t.l.have)).toBe(0); expect(t.l.recipe).toEqual(recipe); expect(t.l.batch).toBe(1);
   });
@@ -144,6 +155,62 @@ describe('what goes wrong', () => {
     const t = shift(1); Object.assign(t.l, { phase: 'pour', volume: 9.9, progress: 1 }); t.act(0, 'mould'); t.act(0, 'place', 0); t.post(0, 'tap');
     t.run(5, () => t.work(0, 0, true)); expect(t.notes('spill').length).toBeGreaterThan(0); expect(t.l.trays[trayAt(t.l, 'spout')].lanes).toEqual([0, 1, 0]);
     t.work(0, 0, false); t.post(0, null); t.act(0, 'lift', 0); expect(t.l.trays[t.l.hands[0] as number].q).toBeLessThan(70);
+  });
+});
+
+describe('pouring by hand', () => {
+  it('comes out only once it has tipped over, never runs back, and glugs', () => {
+    for (const i of INGREDIENTS) {
+      expect(poured(i, LINE.tip.seconds)).toBe(0); expect(gush(i, 0.1)).toBe(0);
+      for (let s = 0, was = 0; s < 6; s += 0.02) { const now = poured(i, s); expect(now).toBeGreaterThanOrEqual(was - 1e-9); was = now; }
+      expect(poured(i, 5)).toBeGreaterThan(LINE.tip.hold);
+    }
+  });
+  it('counts by the clock of whoever pours, not by when the message arrives', () => {
+    for (const late of [0, 0.4, 0.8]) {
+      const t = shift(1); t.act(0, 'suit'); t.act(0, 'take', 0); t.go(0, STATIONS.vat.x, STATIONS.vat.z);
+      t.work(0, 0, true); t.run(1.6 + late); t.work(0, 0, false, 1.65);
+      expect(t.l.have.sugar).toBeCloseTo(poured('sugar', 1.65)); expect(t.l.left[0] + t.l.have.sugar).toBeCloseTo(LINE.tip.hold); expect(t.l.hands[0]).toBe('sugar');
+    }
+    const t = shift(1); t.act(0, 'take', 0); t.go(0, STATIONS.vat.x, STATIONS.vat.z); t.work(0, 0, true); t.run(1); t.work(0, 0, false, 90);
+    expect(t.l.have.sugar).toBeLessThan(poured('sugar', 2.1));                    // nobody holds for longer than has passed
+  });
+  it('is done with an empty sack, stops at a full vat, and needs you to stand there', () => {
+    const t = shift(1); t.act(0, 'take', 0); t.work(0, 0, true); expect(t.l.work[0].on).toBe(false);
+    t.go(0, STATIONS.vat.x, STATIONS.vat.z); t.work(0, 0, true); t.run(4); expect(t.l.have.sugar).toBeCloseTo(LINE.tip.hold); expect(t.l.hands[0]).toBe(null); expect(t.l.work[0].on).toBe(false);
+    t.l.have.sugar = LINE.recipe.max - 0.5; t.act(0, 'take', 0); t.go(0, STATIONS.vat.x, STATIONS.vat.z); t.work(0, 0, true); t.run(4);
+    expect(scoops(t.l.have)).toBeLessThan(LINE.recipe.max + 0.2); expect(canPour(t.l, 0)).toBe(false); expect(t.l.hands[0]).toBe('sugar');
+  });
+  it('forgives a small slip, charges for a big one, and lets two people pour at once', () => {
+    const t = shift(2); t.act(0, 'suit'); t.act(1, 'suit'); t.mix(0); expect(mistakes(t.l)).toBe(0); expect(batchQuality(t.l)).toBe(100);
+    t.l.have.sugar -= 0.1; expect(enough(t.l)).toBe(true); expect(batchQuality(t.l)).toBe(100); t.l.have.sugar -= 0.9; expect(batchQuality(t.l)).toBeLessThan(85);
+    const u = shift(2); u.act(0, 'take', 0); u.act(1, 'take', 0); for (const s of [0, 1]) { u.go(s, STATIONS.vat.x, STATIONS.vat.z); u.work(s, 0, true); }
+    u.run(1); for (const s of [0, 1]) u.work(s, 0, false, 1); expect(u.l.have.sugar).toBeCloseTo(2 * poured('sugar', 1));
+  });
+  it('swaps one thing for another, and stops when they walk out or drop out', () => {
+    const t = shift(1); t.act(0, 'take', 0); expect(t.act(0, 'take', 1)).toBe(true); expect(t.l.hands[0]).toBe('wobble'); expect(t.l.left[0]).toBe(LINE.tip.hold);
+    t.go(0, STATIONS.vat.x, STATIONS.vat.z); t.work(0, 0, true); t.go(0, DOOR.x - 3, 0); expect(t.l.work[0].on).toBe(false); t.run(1); expect(t.l.have.wobble).toBe(0);
+  });
+});
+
+describe('the chemistry bench', () => {
+  it('makes a bottle from three vials in order and a good swirl', () => {
+    const t = shift(1); expect(t.act(0, 'take', 3)).toBe(false); t.brew(0);
+    expect(t.l.hands[0]).toBe('regret'); expect(t.l.left[0]).toBe(LINE.tip.hold); expect(t.l.posts[0]).toBe(null); expect(t.notes('vial').length).toBe(3); expect(t.notes('brewed').length).toBe(1);
+    expect(t.l.lab).toMatchObject({ got: [], swirl: 0, stock: 0 });
+    t.tip(0, 1); t.act(0, 'back'); expect(t.l.lab.stock).toBeCloseTo(1); expect(t.can(0).some((o) => o.act === 'post')).toBe(false);
+    t.act(0, 'take', 3); expect(t.l.left[0]).toBeCloseTo(1); expect(t.l.lab.stock).toBe(0);
+  });
+  it('fizzes and starts over after a wrong vial, and says so', () => {
+    const t = shift(1), pour = (i: number, sec = LINE.lab.pourSeconds + 0.15) => { t.work(0, vialX(i), false); t.work(0, vialX(i), true); t.run(sec); }; t.post(0, 'lab');
+    pour(t.l.lab.want[0]); expect(t.l.lab.got).toEqual([t.l.lab.want[0]]);
+    const air = t.r.world.air; pour(t.l.lab.want[2], 0.6); expect(t.l.lab.got).toEqual([]); expect(t.notes('fizz').length).toBe(1); expect(t.r.world.air).toBeLessThan(air);
+    t.work(0, vialX(t.l.lab.want[0]), false); t.run(0.1); pour(t.l.lab.want[0], 0.5); expect(t.l.lab.got).toEqual([]); t.run(0.8); expect(t.l.lab.got.length).toBe(1);
+  });
+  it('waits for the swirl, keeps what is in the flask, and never asks for the same vial twice', () => {
+    const t = shift(2); t.post(0, 'lab'); for (const i of t.l.lab.want) { t.work(0, vialX(i), false); t.work(0, vialX(i), true); t.run(1.3); }
+    expect(swirling(t.l)).toBe(true); t.run(5); expect(t.l.lab.swirl).toBe(0); t.post(0, null); expect(t.post(1, 'lab')).toBe(true); t.work(1, 0, false, 1); t.run(4); expect(t.l.hands[1]).toBe('regret');
+    const d = dice(3); for (let i = 0; i < 100; i++) expect(new Set(newCard(d)).size).toBe(LINE.lab.order);
   });
 });
 

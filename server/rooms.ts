@@ -217,7 +217,13 @@ export class Room {
         this.making.act(slot, o, !((s.last?.[8] ?? 0) & FLAG.maskOff)); this.sendLine(true);
         break;
       }
-      case 'work': if (!w.paused) this.making.work(slot, m, m.v, this.atScale); break;
+      case 'work': {
+        if (w.paused) break;
+        const v = STATIONS.vat;
+        if (this.making.line.posts[slot]) this.making.work(slot, m, m.v, this.atScale);
+        else if (!m.on || this.near(slot, [v.x, v.y, v.z], LINE.reach)) this.making.tip(slot, m.on, m.v, !((s.last?.[8] ?? 0) & FLAG.maskOff));
+        break;
+      }
       case 'emote': this.send({ t: 'emote', slot, e: m.e }, slot); break;
       case 'mark': this.send({ t: 'mark', slot, p: m.p }, slot); break;
       case 'echo': s.link?.send({ t: 'echo', c: m.c }); break;

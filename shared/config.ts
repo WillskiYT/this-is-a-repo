@@ -100,11 +100,25 @@ export const JOB = {
 export const LINE = {
   recipe: {
     /** Scoops in a batch, and the most the vat takes. */
-    need: 6, max: 9,
+    need: 7, max: 10,
     /** Every recipe starts from this. The rest of the scoops are drawn at random. */
-    base: { sugar: 2, wobble: 1, blue: 1, regret: 0 },
-    /** Quality lost for each scoop too many or too few. */
-    wrong: 0.12,
+    base: { sugar: 2, wobble: 1, blue: 1, regret: 1 },
+    /** Quality lost for each scoop too many or too few, and how far off still counts as right. */
+    wrong: 0.2, slack: 0.12,
+  },
+  /** Regret Extract is mixed on site: three vials in the order on the card, then swirl the flask. */
+  lab: {
+    vials: ['Monday', "Ex's Number", 'Reply All', '3 AM Text', 'Sunk Cost', 'Group Chat'], order: 3,
+    /** To empty one vial, and to swirl it red at full speed. */
+    pourSeconds: 1.1, swirlSeconds: 3.5,
+    /** How much of the wrong vial it takes to ruin the flask, and the clean air that costs. */
+    wrong: 0.3, smoke: 0.2,
+  },
+  /** Pouring ingredients by hand. A sack, tub or bottle holds a few scoops; nothing comes out until it has tipped over. */
+  tip: {
+    hold: 2, seconds: 0.4,
+    /** Scoops per second, and how unevenly it comes: clumps of powder, a glugging bottle. */
+    sugar: { rate: 0.8, lumps: 0, beat: 1 }, wobble: { rate: 0.65, lumps: 0.85, beat: 5 }, blue: { rate: 0.85, lumps: 0.3, beat: 3 }, regret: { rate: 0.55, lumps: 0.95, beat: 8 },
   },
   gas: {
     /** How fast the valve turns, from shut (0) to open (1) per second. */
@@ -130,9 +144,9 @@ export const LINE = {
   pour: { trays: 3, lanes: 3, spare: 0.9, scrapings: 2.4, laneSeconds: 1.5, aloneFlow: 0.75, slide: 1.7, full: 0.85, spill: 0.35 },
   /** On the rack. With the fans off it takes far longer. Left too long it goes hard. */
   cool: { seconds: 20, fansOff: 0.35, elsewhere: 0.12, graceSeconds: 30, hardPerSecond: 1.2, hardMost: 45, sticky: 60 },
-  bag: { perBox: 4, grams: 250, bear: 9, flow: [80, 125], good: 14, bad: 80, longest: 6 },
+  bag: { perBox: 4, grams: 250, bear: 12, flow: [80, 125], good: 14, bad: 80, longest: 6, least: 40 },
   /** Quality lost each time dirty gloves or a bare face get near the candy. */
-  dirt: 0.07, dirtWorst: 0.42,
+  dirt: 0.1, dirtWorst: 0.42,
   /** How much of the clean air one second of burning, or one boil-over, uses up. */
   smoke: 0.09, boilSmoke: 0.45,
   trays: 4,
@@ -153,6 +167,7 @@ export const STATIONS = {
 export const POSTS = {
   stir: { at: { x: 4.2, y: 1.2, z: -6.15 }, x: 4.2, z: -5.42, yaw: 0, pitch: -0.52 },
   valve: { at: { x: 2.36, y: 1.36, z: -4.75 }, x: 3.02, z: -4.75, yaw: Math.PI / 2, pitch: -0.13 },
+  lab: { at: { x: 7.5, y: 1.0, z: -8.1 }, x: 7.5, z: -7.45, yaw: 0, pitch: -0.56 },
   tap: { at: { x: 5.02, y: 1.28, z: -6.2 }, x: 5.2, z: -5.55, yaw: -0.22, pitch: -0.62 },
   tray: { at: { x: 5.6, y: 0.85, z: -6.9 }, x: 6.28, z: -6.9, yaw: Math.PI / 2, pitch: -0.85 },
   scale: { at: { x: 7.3, y: 1.1, z: -3.85 }, x: 7.3, z: -3.02, yaw: 0, pitch: -0.55 },

@@ -41,7 +41,11 @@ export class Warehouse {
   /** What the vat looks like: how full, how blue, how hot and how burnt, each 0 to 1. The production line sets it. */
   readonly vat = { level: 0, blue: 0, heat: 0, burnt: 0 };
   private shown = { level: 0, blue: 0, heat: 0, burnt: 0 };
-  private liquidTime = { value: 0 };
+  /** Pictures from the fluid simulation, and how blue and burnt the vat is as a whole. */
+  readonly syrupMaps = { uDye: { value: null as THREE.Texture | null }, uWave: { value: null as THREE.Texture | null }, uPrs: { value: null as THREE.Texture | null }, uBurnt: { value: 0 }, uCell: { value: 1 / 96 } };
+  /** Size and height of the syrup right now. */
+  get vatRadius() { return 0.77 * this.surface.scale.x; }
+  get vatTop() { return Math.max(0.6, this.surface.position.y); }
   private dust!: THREE.Points; private steam!: THREE.InstancedMesh; private cones: THREE.Mesh[] = [];
   private t = 0;
   private stainless = brushedSteel();
@@ -241,7 +245,9 @@ export class Warehouse {
     b.physics.cylinder(vx, 0.65, vz, 0.84, 1.3);
     b.box(steel, vx, 1.21, vz, 1.7, 0.05, 0.1);
     this.liquid = this.syrup();
-    const top = new THREE.Mesh(new THREE.CircleGeometry(0.77, 64, 0, Math.PI * 2).rotateX(-Math.PI / 2), this.liquid);
+    const disc = new THREE.RingGeometry(0.001, 0.77, 72, 30).rotateX(-Math.PI / 2), at = disc.attributes.position, uv = disc.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < at.count; i++) uv.setXY(i, at.getX(i) / 1.54 + 0.5, at.getZ(i) / 1.54 + 0.5);
+    const top = new THREE.Mesh(disc, this.liquid); top.receiveShadow = true;
     top.position.set(vx, 1.02, vz);
     this.surface = top;
     this.scene.add(top);
@@ -250,7 +256,7 @@ export class Warehouse {
     this.piping(b, steel);
 
     // Ingredients. Regret Extract is distilled on site.
-    b.prop('chemistry_set', { x: S.regret.x, y: 0.9, z: -8.35 }, { shadow: true });
+    b.prop('chemistry_set', { x: S.regret.x + 0.52, y: 0.9, z: -8.5 }, { shadow: true, parts: ['clamp', 'clamp_stand', 'bunsen_burner', 'test_tube_stand_a'].map((n) => `chemistry_set_${n}`) });
     b.prop('industrial_pastic_container', { x: S.wobble.x, y: 0.9, z: -8.35, yaw: Math.PI / 2 + 0.08, scale: 0.85 }, { parts: ['industrial_pastic_container'], shadow: false });
     const powder = new THREE.MeshStandardMaterial({ color: 0xe9e4f2, roughness: 1 });
     b.mesh(new THREE.BoxGeometry(0.46, 0.02, 0.3), powder, S.wobble.x, 1.17, -8.35, 0.08, false);
@@ -541,21 +547,25 @@ export class Warehouse {
     this.scene.add(this.steam);
   }
 
+  /** Syrup: height, colour and swirls all come from the fluid simulation. */
   private syrup() {
-    const m = new THREE.MeshPhysicalMaterial({ color: 0x0528c8, roughness: 0.22, emissive: 0x0322d8, emissiveIntensity: 0.5, envMapIntensity: 0.8, specularIntensity: 0.5 });
+    const m = new THREE.MeshPhysicalMaterial({ roughness: 0.16, clearcoat: 0.6, clearcoatRoughness: 0.08, envMapIntensity: 1.1, specularIntensity: 0.6 });
     m.onBeforeCompile = (s) => {
-      s.uniforms.uT = this.liquidTime;
+      Object.assign(s.uniforms, this.syrupMaps);
+      const height = `uniform sampler2D uWave, uPrs; uniform float uCell;
+        float heightAt(vec2 uv){ float edge = smoothstep(1., .93, length(uv * 2. - 1.)); return (texture2D(uWave, uv).x * .034 + clamp(texture2D(uPrs, uv).x * .02, -.07, .03)) * (.35 + .65 * edge); }`;
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nvarying vec2 vPool; ${height}`).replace('#include <begin_vertex>', '#include <begin_vertex>\nvPool = uv; transformed.y += heightAt(uv);');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-        uniform float uT;
-        vec2 cell(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1,311.7)), dot(p, vec2(269.5,183.3)))) * 43758.5453); }
-        float bubbles(vec2 p){ float h = 0.; vec2 i = floor(p), f = fract(p);
-          for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++){ vec2 g = vec2(x,y), c = cell(i+g); float life = fract(uT*(.25+c.x*.35)+c.y); float r = .42*life*step(life,.92); float d = length(g + .2 + c*.6 - f); h = max(h, sqrt(max(0., r*r - d*d))); }
-          return h; }`)
-        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-          { vec2 p = vViewUv * 9.; float e = .02, h0 = bubbles(p); vec2 swirl = vec2(sin(p.y*1.3+uT*1.1), cos(p.x*1.1-uT*.9)) * .05;
-            vec2 d = (vec2(bubbles(p+vec2(e,0.)), bubbles(p+vec2(0.,e))) - h0) / e; normal = normalize(normal + (viewMatrix * vec4(-d.x*.7 + swirl.x, 0., d.y*.7 + swirl.y, 0.)).xyz); }`)
-        .replace('varying vec3 vViewPosition;', 'varying vec3 vViewPosition; varying vec2 vViewUv;');
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vViewUv;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvViewUv = uv;');
+        varying vec2 vPool; uniform sampler2D uDye; uniform float uBurnt; ${height}`)
+        .replace('#include <color_fragment>', `vec4 dye = texture2D(uDye, vPool); float blue = clamp(dye.r, 0., 1.), powder = clamp(dye.g, 0., 1.), regret = clamp(dye.b, 0., 1.), streak = dye.a;
+          vec3 syrup = mix(vec3(.40, .38, .34), vec3(.008, .02, .52), pow(blue, .7));
+          syrup = mix(syrup, vec3(.28, .004, .03), regret * .92); syrup = mix(syrup, vec3(.74, .72, .78), powder * .85); syrup = mix(syrup, vec3(.05, .025, .012), uBurnt * .8);
+          diffuseColor.rgb = syrup * (.3 + 1.15 * streak * streak + .25 * streak);`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness + powder * .5 + uBurnt * .4 + (1. - streak) * .06;')
+        .replace('#include <normal_fragment_maps>', `{ vec2 e = vec2(uCell, 0.); float w = 2. * uCell * 1.54; vec2 d = vec2(heightAt(vPool + e.xy) - heightAt(vPool - e.xy), heightAt(vPool + e.yx) - heightAt(vPool - e.yx)) / w;
+          normal = normalize((viewMatrix * vec4(-d.x, 1., -d.y, 0.)).xyz); }`)
+        .replace('#include <clearcoat_normal_fragment_begin>', 'vec3 clearcoatNormal = normal;')
+        .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance = vec3(.001, .010, .34) * blue * (1. - powder * .8) * (1. - regret * .9) * (1. - uBurnt * .9) * (.25 + 1.7 * streak * streak * streak) + vec3(.10, .0, .008) * regret * (1. - powder);`);
     };
     return m;
   }
@@ -607,11 +617,9 @@ export class Warehouse {
 
     const v = this.shown, f = 1 - Math.exp(-3 * dt), top = this.surface;
     for (const k of ['level', 'blue', 'heat', 'burnt'] as const) v[k] += (this.vat[k] - v[k]) * f;
-    this.liquidTime.value += dt * (0.12 + v.heat * 2.1);                         // it simmers, then it boils
     top.visible = v.level > 0.02; top.position.y = 0.6 + v.level * 0.44;
-    top.scale.setScalar(Math.min(1, 0.72 + Math.max(0, top.position.y - 0.6) * 2.8));
-    this.liquid.color.setRGB(0.42 - v.blue * 0.41 + v.burnt * 0.05, 0.42 - v.blue * 0.4, 0.44 + v.blue * 0.14 - v.burnt * 0.4);
-    this.liquid.emissive.setRGB(0.002, 0.016, 0.67).multiplyScalar(v.blue * (1 - v.burnt * 0.9)); this.liquid.roughness = 0.22 + v.burnt * 0.5;
+    top.scale.x = top.scale.z = (Math.min(1, 0.72 + Math.max(0, top.position.y - 0.6) * 2.8));
+    this.syrupMaps.uBurnt.value = v.burnt;
     this.glowBlue.intensity = 2.2 * v.blue * (0.35 + v.level * 0.65);
 
     // One tube on its way out.
