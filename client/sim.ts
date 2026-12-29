@@ -43,6 +43,8 @@ export class Sim {
   impact = 0;
   private lastVel = new THREE.Vector3();
   private frozen = false;
+  /** Speeds from before the pause, van first. */
+  private kept: { lin: RAPIER.Vector; ang: RAPIER.Vector }[] = [];
   private driven = false;
   /** Sideways push felt by the body, in m/s². */
   private sway = 0;
@@ -100,7 +102,7 @@ export class Sim {
 
   setHost(on: boolean) {
     if (on === this.host) return;
-    this.host = on;
+    this.host = on; this.frozen = false;
     const type = on ? RAPIER.RigidBodyType.Dynamic : RAPIER.RigidBodyType.KinematicPositionBased;
     const v = this.velocity.clone();
     this.van.setBodyType(type, true);
@@ -171,7 +173,11 @@ export class Sim {
     if (!this.host) { this.follow(now); return; }
     if (paused !== this.frozen) {
       this.frozen = paused;
-      for (const b of [this.van, ...this.boxes]) { b.lockTranslations(paused, !paused); b.lockRotations(paused, !paused); }
+      // Fixed in place for real: a body with locked axes still drifts on with whatever speed it had.
+      [this.van, ...this.boxes].forEach((b, i) => {
+        if (paused) { this.kept[i] = { lin: b.linvel(), ang: b.angvel() }; b.setBodyType(RAPIER.RigidBodyType.Fixed, false); return; }
+        b.setBodyType(RAPIER.RigidBodyType.Dynamic, true); b.setLinvel(this.kept[i].lin, true); b.setAngvel(this.kept[i].ang, true);
+      });
     }
     if (paused) return;
     this.drive(dt, pedals);
