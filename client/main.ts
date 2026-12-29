@@ -10,8 +10,8 @@ import { Input, type Action } from './input';
 import { Net } from './net';
 import { Physics, type Body } from './physics';
 import { Renderer } from './render';
-import { onSettings, settings } from './settings';
-import { Ui } from './ui';
+import { onSettings, setSetting, settings } from './settings';
+import { PUBLIC, Ui } from './ui';
 import type { Pusher } from './world/curtain';
 import { Warehouse } from './world/warehouse';
 
@@ -106,7 +106,7 @@ async function boot() {
   ui.onCreate = (n) => begin(n, '');
   ui.onJoin = (n, c) => begin(n, c);
   ui.onResume = () => { sound.start(); void input.lock(); };
-  ui.onLeave = () => { net.leave(); inGame = false; setPeersOffline(); history.replaceState(null, '', location.pathname); ui.screen('clockin'); };
+  ui.onLeave = () => { net.leave(); inGame = false; setPeersOffline(); history.replaceState(null, '', location.pathname + (PUBLIC ? `?public=${encodeURIComponent(PUBLIC)}` : '')); ui.screen('clockin'); };
   input.onLock = (locked) => { if (inGame) { ui.screen(locked ? 'playing' : 'paused'); if (locked) canvas.focus(); } };
 
   // ---- controls ----
@@ -157,6 +157,20 @@ async function boot() {
     el.style.display = show ? '' : 'none';
   };
   let acc = 0, last = performance.now(), menuT = 0, frames = 0;
+  // Step the graphics down when a few seconds in a row are too slow to play.
+  const pace = { n: 0, t: 0, skip: 30 };
+  const watchPace = (dt: number) => {
+    if (!settings.autoQuality || settings.quality === 'low' || document.hidden) return;
+    if (pace.skip > 0) { pace.skip--; return; }                  // loading hitches do not count
+    pace.n++; pace.t += dt;
+    if (pace.t < 2.5) return;
+    const fps = pace.n / pace.t;
+    pace.n = pace.t = 0;
+    if (fps > 32) return;
+    pace.skip = 30;
+    setSetting('quality', settings.quality === 'high' && fps > 18 ? 'medium' : 'low');
+    ui.notice('Graphics lowered to keep the game smooth');
+  };
 
   const simulate = () => {
     const mx = input.moveX, mz = input.moveZ, l = Math.hypot(mx, mz) || 1, s = Math.sin(me.yaw), c = Math.cos(me.yaw);
@@ -179,6 +193,7 @@ async function boot() {
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
     frames++;
+    watchPace(dt);
     if (inGame) { for (acc += dt; acc >= STEP; acc -= STEP) simulate(); } else acc = 0;
 
     const k = acc / STEP, mine = myState(), p = body.pos, q = me.prev;
@@ -258,4 +273,5 @@ async function boot() {
   } });
 }
 
-boot().catch((e) => { console.error(e); ui.loadFailed('The warehouse would not open. Refresh the page to try again.'); });
+if (!document.createElement('canvas').getContext('webgl2')) ui.loadFailed('This browser cannot draw the game. Try the newest Chrome or Firefox your computer can run.');
+else boot().catch((e) => { console.error(e); ui.loadFailed('The warehouse would not open. Refresh the page to try again.'); });

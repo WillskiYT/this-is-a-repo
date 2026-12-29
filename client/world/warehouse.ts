@@ -33,6 +33,8 @@ export class Warehouse {
   private clock!: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; mat: THREE.MeshBasicMaterial; light: THREE.PointLight };
   private clockKey = '';
   private shadowLights: THREE.SpotLight[] = [];
+  /** Lights that only add polish. Low graphics goes without them: every light costs time on every pixel. */
+  private extraLights: THREE.Light[] = [];
   private hazeUniforms = { uTime: { value: 0 }, uHaze: { value: 0.3 } };
   private liquid!: THREE.ShaderMaterial | THREE.MeshPhysicalMaterial;
   private liquidTime = { value: 0 };
@@ -412,6 +414,7 @@ export class Warehouse {
     spot(7.2, Y - 0.3, -4.6, COLD, 100, 1.12, true);
     this.flicker = { light: spot(9, Y - 0.3, -1.4, COLD, 26, 1.0, false), tube: flickMat, base: 26 };
     spot(6.5, Y - 0.1, 4.8, COLD, 45, 1.1, false);
+    this.extraLights.push(this.flicker.light, this.clock.light);
     // Warm lamps: over the packing table and the desk.
     for (const [x, z, y, p, sh] of [[7.3, -3.9, 3.05, 26, true], [-10, 7.9, 3.0, 24, false]] as const) {
       const l = spot(x, y - 0.55, z, WARM, p, 0.92, sh, 7);
@@ -427,6 +430,7 @@ export class Warehouse {
     const moon = new THREE.SpotLight(0x86b0ff, 40, 12, 0.24, 0.6, 1.4);
     moon.position.set(9.2, 5.8, -Z - 2.4); moon.target.position.set(9.2, 0, -5.4);
     s.add(moon, moon.target);
+    this.extraLights.push(moon);
     // The syrup lights its corner blue. Perfectly normal.
     const blue = new THREE.PointLight(0x1e6bff, 2.2, 4.5, 2); blue.position.set(this.vatSpot.x + 0.5, 1.75, this.vatSpot.z + 0.45); s.add(blue);
   }
@@ -498,7 +502,7 @@ export class Warehouse {
   }
 
   setQuality(q: Quality) {
-    const size = { low: 512, medium: 1024, high: 2048 }[q], count = { low: 1, medium: 2, high: 3 }[q];
+    const size = { low: 512, medium: 1024, high: 2048 }[q], count = { low: 0, medium: 2, high: 3 }[q];
     // Clean room first: that is where the interesting shadows are.
     [...this.shadowLights].sort((a, b) => b.position.x - a.position.x).forEach((l, i) => {
       l.castShadow = i < count;
@@ -506,6 +510,7 @@ export class Warehouse {
       l.shadow.map?.dispose();
       (l.shadow as { map: unknown }).map = null;
     });
+    this.extraLights.forEach((l) => { l.visible = q !== 'low'; });
     this.cones.forEach((c) => { c.visible = q !== 'low'; });
     this.dust.visible = q !== 'low';
   }

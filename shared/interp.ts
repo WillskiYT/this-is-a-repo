@@ -3,7 +3,7 @@ import type { PlayerState } from './protocol';
 export const wrapAngle = (a: number) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 /** A jump this long is a teleport (respawn, rejoin), not movement. */
 const TELEPORT = 3;
-const CORRECT_MS = 120;
+const CORRECT_MS = 200;
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
 /**

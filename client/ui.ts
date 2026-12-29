@@ -11,6 +11,10 @@ const ERRORS: Record<JoinError | 'unreachable' | 'replaced', string> = {
   replaced: 'You opened this shift in another tab, so this one clocked out.',
 };
 
+/** The address friends use, when the launcher opened this page on the host's own computer. */
+const publicParam = new URLSearchParams(location.search).get('public') ?? '';
+export const PUBLIC = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(publicParam) ? publicParam : null;
+
 export class Ui {
   onCreate: (name: string) => void = () => {};
   onJoin: (name: string, code: string) => void = () => {};
@@ -36,7 +40,7 @@ export class Ui {
     $('resume').onclick = () => this.onResume();
     $('leave').onclick = () => this.onLeave();
     $('copy').onclick = async () => {
-      const url = `${location.origin}/?room=${$('roomcode').textContent}`;
+      const url = `${PUBLIC ?? location.origin}/?room=${$('roomcode').textContent}`;
       let ok = false;
       try { await navigator.clipboard.writeText(url); ok = true; } catch { /* shown below */ }
       $('copy').textContent = ok ? 'Copied' : 'Read out the code';
@@ -52,7 +56,8 @@ export class Ui {
     range('s-sens', 'sensitivity', (v) => v.toFixed(2));
     range('s-fov', 'fov', (v) => `${v}°`);
     range('s-vol', 'volume', (v) => `${Math.round(v * 100)}%`);
-    const q = $<HTMLSelectElement>('s-quality'); q.value = settings.quality; q.onchange = () => setSetting('quality', q.value as Quality);
+    const q = $<HTMLSelectElement>('s-quality'); q.value = settings.quality; q.onchange = () => { setSetting('autoQuality', false); setSetting('quality', q.value as Quality); };
+    onSettings(() => { q.value = settings.quality; });
     for (const [id, key] of [['s-shake', 'shake'], ['s-invert', 'invertY']] as const) {
       const el = $<HTMLInputElement>(id); el.checked = settings[key]; el.onchange = () => setSetting(key, el.checked);
     }

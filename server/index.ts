@@ -37,6 +37,12 @@ const http = createServer(async (req, res) => {
   }
 });
 
+// Before the WebSocket server, which would otherwise rethrow the error first.
+http.on('error', (e: NodeJS.ErrnoException) => {
+  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Close the other copy of the game first.` : e);
+  process.exit(1);
+});
+
 const rooms = new Rooms();
 const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: NET.maxMessageBytes });
 
@@ -91,8 +97,4 @@ let last = Date.now();
 setInterval(() => { const n = Date.now(); rooms.tick(Math.min(1, (n - last) / 1000)); last = n; }, 100);
 setInterval(() => rooms.sweep(), 60_000);
 
-http.on('error', (e: NodeJS.ErrnoException) => {
-  console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Close the other copy of the game first.` : e);
-  process.exit(1);
-});
 http.listen(PORT, () => console.log(`Blue Bear Candy Co. is open at http://localhost:${PORT}${LAG ? `  (+${LAG} ms test lag each way)` : ''}`));

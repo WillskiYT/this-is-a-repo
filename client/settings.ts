@@ -1,9 +1,11 @@
 export type Quality = 'low' | 'medium' | 'high';
 export interface Settings {
   name: string; sensitivity: number; fov: number; volume: number; quality: Quality; shake: boolean; invertY: boolean;
+  /** Lower the graphics by itself when the game runs slowly. Off once the player picks a level. */
+  autoQuality: boolean;
 }
 const KEY = 'bbcc.settings';
-const DEFAULTS: Settings = { name: '', sensitivity: 1, fov: 78, volume: 0.7, quality: 'medium', shake: true, invertY: false };
+const DEFAULTS: Settings = { name: '', sensitivity: 1, fov: 78, volume: 0.7, quality: 'medium', shake: true, invertY: false, autoQuality: true };
 
 function load(): Settings {
   const out = { ...DEFAULTS };
