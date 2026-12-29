@@ -6,7 +6,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 export const PROPS = [
   'steel_frame_shelves_01', 'steel_frame_shelves_03', 'barrel_03', 'plastic_crate_02', 'cardboard_box_01',
   'industrial_pastic_container', 'hand_truck', 'metal_tool_chest', 'WetFloorSign_01', 'power_box_01', 'korean_fire_extinguisher_01',
-  'chemistry_set', 'pot_enamel_01', 'metal_office_desk', 'industrial_storage_cart', 'portable_generator',
+  'chemistry_set', 'metal_office_desk', 'portable_generator',
   'clipboard', 'trashbag', 'propane_tank', 'security_camera_01', 'classic_laptop', 'rubber_duck_toy',
   'wooden_crate_02', 'old_tyre', 'utility_box_01', 'cement_bag', 'gummy', 'van',
   'covered_car', 'street_lamp_01', 'street_lamp_02', 'fire_hydrant', 'metal_trash_can', 'exterior_aircon_unit', 'utility_box_02',

@@ -2,7 +2,7 @@
 
 A co-op game for one or two players about an absolutely legitimate candy company. Production starts at 2:13 AM.
 
-**Stage 2 of 6 is done:** load the van, drive into town and leave boxes at the right doors, alone or with a friend online.
+**Stage 3 of 6 is done:** make the candy, box it, load the van, and leave it at the right doors in town, alone or with a friend online.
 
 ## Play
 
@@ -36,7 +36,7 @@ Then `npm run online` to play with a friend, or `npm start` for this computer on
 | --- | --- | --- |
 | WASD, mouse | Move and look | Drive and look |
 | E | Use, pick up a box, get in | Get out |
-| G, or hold and release the left button | Put the box down, or throw it | |
+| G, or hold and release the left button | Put the box down (or an ingredient back), or throw the box | |
 | Space | Jump, climb into the open back | Handbrake |
 | F, H | | Headlights, horn |
 | M | Town map | Town map (co-driver, or when stopped) |
@@ -45,7 +45,20 @@ Then `npm run online` to play with a friend, or `npm start` for this computer on
 | Q; 1, 2, 3 | Mark a spot; wave, point, dance | Mark a spot |
 | Esc | Menu: tonight's job, invite, bring the van home, settings | |
 
-A night so far: open the roller door and the back doors, load boxes, drive to the address on the slip and leave them on the glowing doormat. Shut the back doors first.
+A night so far: make candy (below), pack it, open the roller door and the back doors, load boxes, drive to the address on the slip and leave them on the glowing doormat. Shut the back doors first. Two packed boxes are left over from last night. The van's side mirrors work, and the dashboard screen shows a reversing camera with guide lines that bend with the wheels.
+
+### Making candy
+
+Press **E** to take a post, and again to leave it. The list on the left says what the line needs; red means now.
+
+1. **Suit up:** take clean gloves by the breaker. They get dirty outside. Dirty gloves, or no respirator, cost quality.
+2. **Mix:** carry the ingredients on the screen to the vat. Wrong scoops cost quality; the vat can be drained.
+3. **Cook, two people:** one moves the mouse in circles to stir. The other turns the gas with **A** and **D** and is the only one who sees the dial. The gas supply wavers.
+4. **Pour, two people:** set a mould under the spout. One holds the left button at the tap, the other slides the tray with **A** and **D** until all three lanes are full. A vat fills three trays.
+5. **Cool:** slide the tray into the rack. Keep the fans on, and fetch it before it goes hard.
+6. **Bag:** put an empty box and the tray on the packing table. At the scale, hold the left button and let go at 250 g. Four bags fill a box.
+
+Alone, clip the paddle to the motor (it is slower, and jams until you kick it), and slide the tray yourself while you pour.
 
 The game lowers its graphics by itself if it runs slowly, until you pick a level in Settings. **Auto** hands that job back to it. Esc really pauses a solo night; with two players the night goes on. If someone disconnects, the night pauses and they return to the same spot, on the same computer or another one, with the same code. Rooms live in the server's memory, so closing the server ends them; saving comes in stage 5.
 
@@ -60,7 +73,7 @@ Live reload at http://localhost:5173. Tuning numbers (speeds, timers) are in `sh
 | Folder | Holds |
 | --- | --- |
 | `client/` | The game in the browser: rendering, sound, input, menus. `client/world/` is the warehouse and the town, `client/sim.ts` the van and box physics |
-| `server/` | Rooms, and everything shared that players must agree on: doors, seats, who holds which box, deliveries |
+| `server/` | Rooms, and everything shared that players must agree on: doors, seats, who holds which box, deliveries, and the production line (`server/line.ts`) |
 | `shared/` | Message formats, tuning numbers and movement smoothing used by both |
 | `tools/` | Development scripts, and the ones that made the 3D models |
 | `play.mjs` | Starts the game and opens the public link |
@@ -69,13 +82,13 @@ The driver's computer runs the van and box physics; everyone else follows it, an
 
 After `node tools/fetch-assets.mjs`, run `node tools/slim-town-props.mjs` to thin out the street furniture again.
 
-`npm test` checks types and rules. `npm run build` then `npm run test:game` plays the game, van included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). To feel lag yourself, start the server with `LAG_MS=50`.
+`npm test` checks types and rules. `npm run build` then `npm run test:game` plays the game, van and production line included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). To feel lag yourself, start the server with `LAG_MS=50`.
 
 ## Stages
 
 1. **Done:** two players online in the warehouse
 2. **Done:** van, town and delivering boxes
-3. Production line
+3. **Done:** production line, side mirrors and reversing camera
 4. Orders, customers and the full night
 5. Suspicion, the patrol car, inspections, upgrades, saving
 6. Lighting, sound and performance polish

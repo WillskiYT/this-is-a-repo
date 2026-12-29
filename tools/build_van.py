@@ -181,9 +181,11 @@ P += both(lambda s: slab(rounded([(-2.66, .70, .02), (-2.66, .80, .02), (-2.14, 
 P += both(lambda s: slab(rounded([(.18, 1.22, .015), (.18, 1.27, .015), (.36, 1.27, .015), (.36, 1.22, .015)]), s * (HW - .01), s * (HW + .028), 'handle', 'trim', bevel=.01))
 P += [slab(rounded([(-1.06, 1.22, .015), (-1.06, 1.27, .015), (-.88, 1.27, .015), (-.88, 1.22, .015)]), HW - .01, HW + .028, 'handle', 'trim', bevel=.01)]
 # Mirrors.
-P += both(lambda s: box(s * 1.13, 1.52, 1.62, .19, .10, .34, 'trim', .035, seg=3))
-P += both(lambda s: box(s * 1.0, 1.52, 1.50, .16, .05, .06, 'trim', .015))
-P += both(lambda s: box(s * 1.13, 1.466, 1.63, .15, .006, .28, 'mirror', .002))
+for s, a in ((-1, .22), (1, -.55)):  # both turned to face the driver (client/mirrors.ts draws the pictures at the same angles)
+    turn = Matrix.Rotation(a, 4, 'Z')
+    P += [box(s * 1.17, 1.52, 1.62, .27, .10, .42, 'trim', .035, seg=3, rot=turn)]
+    P += [box(s * 1.17 + .054 * math.sin(a), 1.52 - .054 * math.cos(a), 1.62, .23, .006, .36, 'mirror', .002, rot=turn)]
+P += both(lambda s: box(s * 1.0, 1.52, 1.48, .16, .05, .06, 'trim', .015))
 # Lamps: glass blocks set into the corners.
 P += both(lambda s: slab(rounded([(2.30, .84, .03), (2.42, 1.10, .06), (2.70, 1.06, .05), (2.76, .84, .04)]), s * .56, s * .955, 'lamp', 'headlight', cols=5, bevel=.012, cuts=False))
 P += both(lambda s: slab(rounded([(2.24, .87, .03), (2.24, .98, .03), (2.36, 1.04, .03), (2.34, .87, .03)]), s * .93, s * 1.004, 'amber', 'amber', cols=1, bevel=.008, cuts=False))

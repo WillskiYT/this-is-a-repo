@@ -21,10 +21,11 @@ void play('Van', async ({ browser, open, check, url }) => {
   await b.keyboard.press('KeyE'); check('the roller door opens for both', (await until(a, '__game.door.open === 1')) && (await until(b, '__game.door.open === 1')));
   await place(a, -4.2, 0, Math.PI / 2, -0.1); await until(a, `__game.use === 'Open the back doors'`); await wait(150);
   await a.keyboard.press('KeyE'); check('the back doors open for both', (await until(a, '__game.world.back')) && (await until(b, '__game.world.back')));
-  await place(b, -3.6, -1.3, -Math.PI / 2, -0.45); await until(b, `__game.use === 'Pick up the box'`); await wait(150);
+  await place(b, -3.6, -2.3, -Math.PI / 2, -0.45); await until(b, `__game.use === 'Pick up the box'`); await wait(150);
   await b.keyboard.press('KeyE'); check('the friend picks up a box', await until(b, '__game.holding >= 0'));
   const id: number = await g(b, '__game.holding');
   check('the other player sees who carries it', await until(a, `__game.world.held[${id}] === 1`));
+  check('it is one of the packed ones', await g(a, `__game.line.packs[${id}].n === 4`));
   await wait(500);
   check('it is seen in their hands', (await g(a, `(() => { const g = __game, p = g.sim.view.boxes[${id}].pos, o = g.otherAt; return Math.hypot(p.x - o.x, p.z - o.z); })()`)) < 0.8);
   await place(b, -15, 5, 1.2);
@@ -33,8 +34,9 @@ void play('Van', async ({ browser, open, check, url }) => {
   await g(b, `__game.trigger(true)`); await wait(450); await g(b, `__game.trigger(false)`);
   check('a thrown box lands in the van, on both screens', (await until(a, `__game.sim.inCargo(__game.sim.boxAt(${id}))`)) && (await until(b, `__game.sim.inCargo(__game.sim.boxAt(${id}))`)));
   await wait(1500);
-  const [ba, bb] = await Promise.all([a, b].map((p) => g(p, `({ ...__game.sim.view.boxes[${id}].pos })`)));
-  check('and in the same spot', gap(ba, bb) < 0.05, `${(gap(ba, bb) * 100).toFixed(1)} cm apart`);
+  let apart = 9;
+  for (let i = 0; i < 20 && apart > 0.05; i++) { await wait(150); const [ba, bb] = await Promise.all([a, b].map((p) => g(p, `({ ...__game.sim.view.boxes[${id}].pos })`))); apart = gap(ba, bb); }
+  check('and comes to rest in the same spot', apart < 0.05, `${(apart * 100).toFixed(1)} cm apart`);
   await place(b, -4.6, 0, Math.PI / 2, -0.2); await wait(200); await hold(b, 'Space', 150);
   check('Space climbs into the back', await until(b, '__game.me.aboard'));
   await place(a, -4.2, 1.2, Math.PI / 2 - 0.7, -0.1); await place(a, -4.0, 0, Math.PI / 2, -0.1); await until(a, `__game.use === 'Close the back doors'`); await wait(150);
@@ -63,6 +65,12 @@ void play('Van', async ({ browser, open, check, url }) => {
   check('and stands in the van on the driver’s screen', await g(a, '(() => { const g = __game, l = g.sim.toLocal(g.otherAt); return Math.abs(l.x) < 1 && l.y > 0.5 && l.y < 1 && l.z > -0.2 && l.z < 2.8; })()'));
   check('the box is still in the van', (await boxIn(a, id)) && (await boxIn(b, id)));
 
+  // --- mirrors and the reversing camera ---
+  check('the mirrors are on for the driver, not for someone in the back', (await g(a, '__game.mirrors.on')) && !(await g(b, '__game.mirrors.on')));
+  check('the reversing screen is dark', !(await g(a, '__game.mirrors.reversing')));
+  await a.keyboard.down('KeyS'); check('reversing turns it on', await until(a, '__game.sim.speed < -0.5 && __game.mirrors.reversing')); await a.keyboard.up('KeyS');
+  await hold(a, 'Space', 900); check('and it goes dark again after', await until(a, '!__game.mirrors.reversing')); await wait(900);
+
   // --- changing drivers ---
   await a.keyboard.press('KeyE'); check('getting out puts you beside the van', (await until(a, '__game.seat === -1')) && gap(await at(a), await vanAt(a)) < 4.2, await at(a));
   await b.evaluate(() => { const q = (window as any).__game, d = q.sim.toWorld({ x: 1.6, y: 0, z: -0.6 }); q.body.place(d.x, 0.2, d.z); q.me.prev.copy(q.body.pos); q.me.aboard = false; const at = q.sim.toWorld({ x: 0, y: 1, z: -0.6 }); q.me.yaw = Math.atan2(-(at.x - d.x), -(at.z - d.z)); q.me.pitch = -0.1; });
@@ -82,7 +90,7 @@ void play('Van', async ({ browser, open, check, url }) => {
   const job = await g(a, '__game.world.job'); await until(a, '!__game.world.paused');
   await a.evaluate((box: number) => { const q = (window as any).__game, t = q.town.targetSpot; q.sim.put([[box, t.x, t.y + 0.5, t.z, 0, -0.1, 0]]); }, id);
   check('a box at the door counts, for both', (await until(a, `__game.world.job.total === ${job.total + 1}`)) && (await until(b, `__game.world.job.total === ${job.total + 1}`)));
-  check('and a fresh one is waiting at the warehouse', await until(b, `Math.hypot(__game.sim.boxAt(${id}).x + 2.2, __game.sim.boxAt(${id}).z) < 3`));
+  check('and it comes home empty', await until(b, `Math.hypot(__game.sim.boxAt(${id}).x + 2.2, __game.sim.boxAt(${id}).z) < 4 && __game.line.packs[${id}].n === 0`));
   await g(a, `__game.net.send({ t: 'van', do: 'home' })`);
   check('the van can be sent home', (await until(a, 'Math.abs(__game.sim.now.pos.x + 8.35) < 0.3')) && (await until(b, 'Math.abs(__game.sim.now.pos.x + 8.35) < 0.3')));
   await a.screenshot({ path: `${OUT}/van.png`, timeout: 20000 }).catch(() => {});

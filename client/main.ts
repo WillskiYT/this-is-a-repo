@@ -1,20 +1,23 @@
 import * as THREE from 'three';
 import './style.css';
-import { BOXES, DOOR, DOOR_BUTTONS, NET, PLAYER, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
+import { BOXES, DOOR, DOOR_BUTTONS, LINE, NET, PLAYER, POSTS, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
 import { SnapshotBuffer, wrapAngle } from '../shared/interp';
 import { FLAG, unpack, type Emote, type PeerInfo, type PlayerState, type ServerMsg, type WorldState } from '../shared/protocol';
+import { bagWeight, grade, isFull, newLine, offers, tasks, trayAt, type Act, type Line, type Note, type Post } from '../shared/line';
 import { ADDRESSES } from '../shared/town';
 import { startFrame } from '../shared/start';
 import { loadAssets } from './assets';
 import { Sound } from './audio';
 import { Avatar, CARRY, damp, FirstPersonArms, type Ride } from './avatar';
 import { Input, type Action } from './input';
+import { ITEM_GRIP, LineView } from './line';
+import { Mirrors } from './mirrors';
 import { Net } from './net';
 import { GROUP, Physics, type Body } from './physics';
 import { HANDS, Renderer } from './render';
 import { onSettings, setPreset, settings } from './settings';
 import { Sim } from './sim';
-import { PUBLIC, Ui } from './ui';
+import { PUBLIC, Ui, type Meter } from './ui';
 import { BoxViews, RollerDoor, VanView } from './van';
 import type { Pusher } from './world/curtain';
 import { Town } from './world/town';
@@ -31,7 +34,7 @@ async function boot() {
   const [assets, physics] = await Promise.all([loadAssets((k) => ui.progress(k)), Physics.create(), document.fonts.load('700 40px "Barlow Condensed"'), document.fonts.load('400 24px "Courier Prime"')]);
   const house = new Warehouse(assets, physics), town = new Town(assets, physics), view = new Renderer(canvas), camera = view.camera;
   const van = new VanView(assets), boxes = new BoxViews(assets), door = new RollerDoor(assets, physics, house.scene, town.scene);
-  const sim = new Sim(physics, startFrame());
+  const sim = new Sim(physics, startFrame()), making = new LineView(assets, house), mirrors = new Mirrors(van.root);
   const sound = new Sound({ fans: house.fanSpots, vat: house.vatSpot, clock: house.clockSpot, curtains: house.curtains.map((c) => c.mesh.position) });
   town.scene.add(van.beam, van.beam.target);
   town.scene.traverse((o) => { if ((o as THREE.Light).isLight) o.layers.enable(HANDS); });
@@ -40,7 +43,7 @@ async function boot() {
 
   const applySettings = () => {
     view.setFov(settings.fov); sound.setVolume(settings.volume);
-    house.setGraphics(settings); town.setGraphics(settings); view.setGraphics(settings);
+    house.setGraphics(settings); town.setGraphics(settings); view.setGraphics(settings); mirrors.setGraphics(settings);
   };
   onSettings(applySettings);
   applySettings();
@@ -49,7 +52,7 @@ async function boot() {
   const body: Body = physics.body(SPAWNS[0].x, 0, SPAWNS[0].z);
   const shadowSelf = new Avatar(assets.worker, true), arms = new FirstPersonArms(assets.worker);
   camera.add(arms.root);
-  arms.root.add(boxes.mine);
+  arms.root.add(boxes.mine, making.mine);
   boxes.mine.position.set(0, -0.52, -0.72);
   camera.rotation.order = 'YXZ';
   const me = {
@@ -59,6 +62,10 @@ async function boot() {
     aboard: false, local: V(), localPrev: V(),
     /** A box we let go of, while the server still says we hold it. */
     letGo: -1, charge: 0, charging: false, map: false,
+    /** The machine we stand at, since when, and whether we just left it but the server has not heard yet. */
+    post: null as Post | null, postT: 0, leaving: false,
+    /** What our hands do there. `speed` is how fast the paddle moves, `since` when the button went down. */
+    work: { x: 0, y: 0, on: false, slide: 0, speed: 0, pace: 0, moved: 0, since: 0, held: 0 },
   };
 
   // ---- the other one ----
@@ -80,11 +87,15 @@ async function boot() {
     fans: true, air: 1, paused: false, minutes: 133, solo: false, door: false, back: false, lights: false, host: 0, seats: [-1, -1],
     held: BOXES.home.map(() => -1), job: { to: 0, done: 0, need: 1, total: 0 },
   };
+  let line: Line = newLine(), lineKey = '', drainAt = 0;
   let peers: PeerInfo[] = [], inGame = false, sendT = 0, simT = 0, horn = -1;
   const marks = [0, 1].map(() => ({ el: ui.tag('mark'), pos: V(), until: 0 }));
   const seatOf = (slot: number) => (slot < 0 ? -1 : world.seats.indexOf(slot));
   const mySeat = () => (inGame ? seatOf(net.slot) : -1);
   const holding = () => { const id = inGame ? world.held.indexOf(net.slot) : -1; return id === me.letGo ? -1 : id; };
+  const hand = () => (inGame && net.slot >= 0 ? line.hands[net.slot] : null);
+  /** The box standing on the packing table, or -1. */
+  const atScale = () => { const s = STATIONS.box; return world.held.findIndex((h, i) => { const p = sim.boxAt(i); return h < 0 && Math.hypot(p.x - s.x, p.z - s.z) < 0.5 && Math.abs(p.y - s.y) < 0.35; }); };
   const vanYaw = () => Sim.yaw(sim.view.van.quat);
   /** The van's speed at a point on it, turning included. */
   const vanSpeedAt = () => V(sim.velocity.x, sim.velocity.y, sim.velocity.z);
@@ -158,6 +169,79 @@ async function boot() {
     ui.job(inGame ? { address: ADDRESSES[j.to].label, done: j.done, need: j.need, total: j.total } : null);
   };
 
+  // ---- the production line ----
+  const NOTES: Record<Note, [text: string, seconds: number]> = {
+    dirty: ['Dirty gloves in the candy. Suit up first', 4], mask: ['You breathed on the candy. Respirator on (R)', 4], extra: ['One scoop too many. The candy will taste of it', 4],
+    boil: ['The vat boiled over', 5], jam: ['The stirring motor jammed', 4], cooked: ['Cooked. Shut the gas and pour', 5], spill: ['Spilling! That lane is full', 2.5], steady: ['Someone has to hold the tray first', 3],
+    ready: ['A tray has set', 3], hard: ['A tray is going hard on the rack', 4], batch: ['Vat empty. The next recipe is on the screen', 4], returned: ['Candy gear stays in the building', 3], unfinished: ['Nobody wants a half-empty box', 4], bag: ['', 0], packed: ['', 0],
+  };
+  const onNote = (k: Note, slot: number, v = 0) => {
+    const at = { boil: STATIONS.vat, jam: STATIONS.motor, cooked: STATIONS.vat, spill: STATIONS.spout, steady: STATIONS.spout, ready: STATIONS.rack[1], hard: STATIONS.rack[1], bag: STATIONS.table, packed: STATIONS.box, batch: STATIONS.vat }[k as string] ?? (slot === net.slot || slot < 0 ? eyePos : other.at);
+    sound.line(k, at);
+    const near = indoors(eyePos), who = slot >= 0 && slot !== net.slot;
+    if (k === 'bag') { if (!who) ui.notice(Math.abs(v - LINE.bag.grams) <= LINE.bag.good ? `${v} g. Spot on` : v > LINE.bag.grams ? `${v} g. Too generous` : `${v} g. That is a light bag`, 1.6); return; }
+    if (k === 'packed') { ui.notice(`Box packed, grade ${grade(v)}. Ready for the van`, 4); return; }
+    if (who && (k === 'dirty' || k === 'mask' || k === 'extra' || k === 'returned' || k === 'steady')) { if (near && k !== 'returned' && k !== 'steady') ui.notice(`${friend()}: ${NOTES[k][0].toLowerCase()}`, 3); return; }
+    ui.notice(...NOTES[k]);
+  };
+  const setLine = (l: Line) => {
+    const old = line, slot = net.slot;
+    line = l;
+    if (!inGame || slot < 0) return;
+    if (l.posts[slot] === null) me.leaving = false;
+    const now = me.leaving ? null : l.posts[slot];
+    if (now !== me.post) {
+      me.post = now; me.postT = 0;
+      Object.assign(me.work, { x: now === 'stir' ? 0.35 : 0, y: now === 'stir' ? 0.6 : 0, on: false, slide: now === 'tray' || now === 'tap' ? l.slide : 0, speed: 0, pace: 0, moved: 0, held: 0 });
+    }
+    l.clean.forEach((c, i) => { if (c && !old.clean[i]) sound.line('gloves', STATIONS.suit); });
+    l.hands.forEach((h, i) => { if (h !== old.hands[i]) { const at = i === slot ? eyePos : other.at; sound.line(typeof (h ?? old.hands[i]) === 'number' ? 'tray' : h === null && l.phase === 'mix' && JSON.stringify(l.have) !== JSON.stringify(old.have) ? 'tip' : 'take', at); } });
+    if (l.clamp === 'on' && old.clamp !== 'on') sound.line('tray', STATIONS.motor);
+    arms.setClean(l.clean[slot]); if (other.info) other.avatar.setClean(l.clean[other.info.slot]);
+  };
+  const use = (act: Act, n: number) => {
+    if (act === 'drain' && performance.now() - drainAt > 3000) { drainAt = performance.now(); ui.notice('Press E again to pour this batch down the drain', 3); return; }
+    if (act === 'post' && n < 0) { sendWork(true); me.leaving = true; me.post = null; }
+    net.send({ t: 'do', act, n });
+  };
+  /** Tells the server what our hands do at a post. */
+  const sendWork = (stop = false) => {
+    const w = me.work, p = me.post;
+    if (!p) return;
+    if (stop) w.on = false;
+    if (world.paused) { lineKey = ''; return; }        // the server ignores us now, so say it again afterwards
+    const v = p === 'stir' ? w.speed : p === 'valve' ? (stop ? 0 : THREE.MathUtils.clamp(input.moveX - input.moveZ, -1, 1)) : p === 'scale' ? w.held : 0, x = p === 'stir' ? w.x : w.slide;
+    const m = { t: 'work' as const, x: Math.round(x * 100) / 100, y: Math.round(w.y * 100) / 100, on: w.on, v: Math.round(v * 1000) / 1000 }, key = JSON.stringify(m) + p;
+    if (key !== lineKey) { lineKey = key; net.send(m); }
+  };
+  /** One fixed step at a machine. */
+  const atPost = (p: Post) => {
+    const w = me.work, s = POSTS[p], dx = s.x - body.pos.x, dz = s.z - body.pos.z, d = Math.hypot(dx, dz), k = Math.min(1, d * 3) / (d || 1);
+    body.step(STEP, { x: dx * k, z: dz * k, sprint: false, crouch: false, jump: false });
+    me.postT += STEP;
+    if (me.postT < 0.45 || p === 'stir') { me.yaw += wrapAngle(s.yaw - (p === 'stir' ? w.x * 0.1 : 0) - me.yaw) * 0.12; me.pitch += (s.pitch + (p === 'stir' ? w.y * -0.05 : 0) - me.pitch) * 0.12; }
+    if (p === 'stir') {
+      const mx = input.moveX, mz = input.moveZ, l = Math.hypot(mx, mz) || 1; stirBy((mx / l) * 4.5 * STEP, (mz / l) * 4.5 * STEP);
+    } else if (p === 'tray' || (p === 'tap' && line.alone)) w.slide = THREE.MathUtils.clamp(w.slide + (input.moveX - (p === 'tap' ? input.moveZ : 0)) * LINE.pour.slide * STEP, -1, 1);
+  };
+  /** Moves the paddle, which stays inside the vat. */
+  const stirBy = (dx: number, dy: number) => {
+    const w = me.work, x = w.x + dx, y = w.y + dy, l = Math.max(1, Math.hypot(x, y));
+    w.moved += Math.hypot(x / l - w.x, y / l - w.y); w.x = x / l; w.y = y / l;
+  };
+  /** The number to watch at each post. */
+  const reading = (): Meter | null => {
+    const w = me.work, under = line.trays[trayAt(line, 'spout')], lane = Math.min(2, Math.max(0, Math.floor(((w.slide + 1) / 2) * 3)));
+    switch (me.post) {
+      case 'stir': return { title: line.phase === 'mix' && line.heat < 0.05 ? 'Waiting for the gas' : 'Stirring', value: w.speed, from: 0.7, to: 1, text: 'Move the mouse in circles' };
+      case 'valve': { const top = 1.1; return { title: line.heat > LINE.heat.high ? 'Too hot' : line.phase === 'pour' ? 'Done. Shut the gas' : line.heat < LINE.heat.low ? 'Too cold to cook' : 'Cooking', value: line.heat / top, from: LINE.heat.low / top, to: LINE.heat.high / top, text: `Gas ${Math.round(line.gas * 100)}%. The needle follows slowly` }; }
+      case 'tap': return line.alone ? { title: under && isFull(under) ? 'Tray full. Let go and take it' : 'Pouring', lanes: under?.lanes ?? [0, 0, 0], lane, text: 'Fill all three' } : { title: line.posts.includes('tray') ? 'Listen to whoever holds the tray' : 'Someone has to hold the tray' };
+      case 'tray': return { title: under && isFull(under) ? 'Tray full' : 'Slide the tray', lanes: under?.lanes ?? [0, 0, 0], lane, text: 'You see the lanes, they do not. Say when to stop' };
+      case 'scale': { const g = w.on ? bagWeight((performance.now() - w.since) / 1000, line.flow) : 0, top = 400, { grams, good } = LINE.bag; return { title: `${g} g`, value: g / top, from: (grams - good) / top, to: (grams + good) / top, text: 'Hold click, let go at 250 g' }; }
+      default: return null;
+    }
+  };
+
   net.onMessage = (m: ServerMsg) => {
     switch (m.t) {
       case 'joined': {
@@ -165,7 +249,7 @@ async function boot() {
         inGame = true;
         // After a short drop we never left our own screen, so stay where we are.
         if (fresh) { sim.load(m.sim); door.open = m.world.door ? 1 : 0; spawn(m.slot, m.last ? unpack(m.last) : null); }
-        setWorld(m.world);
+        setWorld(m.world); me.leaving = false; setLine(m.line);
         if (fresh) { ui.screen('paused'); void input.lock(); } else ui.notice('Back online');
         history.replaceState(null, '', m.world.solo ? cleanUrl() : `?room=${m.code}`);
         setPeers(m.peers);
@@ -191,12 +275,15 @@ async function boot() {
       case 'delivered': {
         const a = ADDRESSES[m.to].label;
         sound.delivered(m.finished);
-        ui.notice(m.finished ? `${a} is done. The next address is on your slip` : `Delivered to ${a}`, 5);
+        const said = { A: 'They loved it', B: 'They liked it', C: 'They ate it', D: 'They had questions', F: 'They will never speak of it' }[grade(m.q)];
+        ui.notice(m.finished ? `${said}. ${a} is done, the next address is on your slip` : `Grade ${grade(m.q)} delivered to ${a}. ${said}`, 5);
         break;
       }
       case 'emote': other.avatar.play(m.e); break;
       case 'mark': showMark(m.slot, V(...m.p)); break;
       case 'world': setWorld(m.world, m.by); break;
+      case 'line': setLine(m.line); break;
+      case 'note': onNote(m.k, m.slot, m.v); break;
     }
   };
   net.onFail = (e) => { stop(); input.unlock(); ui.screen('clockin'); ui.fail(e); };
@@ -206,7 +293,7 @@ async function boot() {
   };
   /** Back to the menu: an empty warehouse with everything in its place. */
   const stop = () => {
-    inGame = false; body.solid = true; me.aboard = me.map = false; me.letGo = -1; me.charging = false; horn = -1;
+    inGame = false; body.solid = true; me.aboard = me.map = false; me.letGo = -1; me.charging = false; me.post = null; me.leaving = false; horn = -1; line = newLine(); arms.setClean(false); ui.todo([]); ui.meter(null);
     peers = []; other.info = null; other.buf.clear(); other.state = null; other.aboard = false; other.avatar.root.visible = false;
     world = { ...world, paused: false, door: false, back: false, lights: false, fans: true, seats: [-1, -1], held: BOXES.home.map(() => -1) };
     sim.setHeld(world.held); sim.setBack(false); sim.setHost(true); sim.put([], undefined); sim.load(startFrame());
@@ -228,15 +315,19 @@ async function boot() {
   input.onLock = (locked) => {
     if (!inGame) return;
     ui.screen(locked ? 'playing' : 'paused');
-    if (locked) canvas.focus(); else { me.charging = false; setHorn(false); }
+    if (locked) canvas.focus(); else { me.charging = false; setHorn(false); release1(); }
     if (world.solo) net.send({ t: 'pause', on: !locked });
   };
 
   // ---- controls ----
+  /** Lets go of the button at a post. */
+  const release1 = () => { const w = me.work; if (!me.post || !w.on) return; w.on = false; w.held = (performance.now() - w.since) / 1000; sendWork(); };
   input.onLook = (dx, dy) => {
+    if (me.post === 'stir') { const k = 0.0052 * settings.sensitivity; stirBy(dx * k, dy * k); return; }
     const k = 0.0021 * settings.sensitivity;
     me.yaw -= dx * k;
     if (mySeat() >= 0) me.yaw = THREE.MathUtils.clamp(me.yaw, -2.5, 2.5);
+    if (me.post) { const y = POSTS[me.post].yaw; me.yaw = y + THREE.MathUtils.clamp(wrapAngle(me.yaw - y), -1.7, 1.7); }
     me.pitch = THREE.MathUtils.clamp(me.pitch - dy * k * (settings.invertY ? -1 : 1), -1.5, 1.5);
     arms.look(dx, dy);
   };
@@ -244,7 +335,8 @@ async function boot() {
   interface Use { at: { x: number; y: number; z: number }; text: string; reach: number; aim: number; run: () => void }
   /** What E would do right now: the best thing under the crosshair. */
   const target = (): Use | null => {
-    const seat = mySeat(), full = holding() >= 0;
+    const seat = mySeat(), box = holding() >= 0, full = box || hand() !== null;
+    if (me.post) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => use('post', -1) };
     if (seat >= 0) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => net.send({ t: 'seat', seat: -1 }) };
     const list: Use[] = [
       { at: VENT_SWITCH, reach: VENT_SWITCH.reach, aim: 0.88, text: world.fans ? 'Switch the fans off' : 'Switch the fans on', run: () => net.send({ t: 'fans', on: !world.fans }) },
@@ -256,6 +348,7 @@ async function boot() {
       VAN.doors.forEach((d, i) => { if (world.seats[i] < 0 && side * d.x > 0) list.push({ at: sim.toWorld(d, sim.view.van), reach: VAN.reach, aim: 0.7, text: i ? 'Get in as co-driver' : 'Drive the van', run: () => net.send({ t: 'seat', seat: i }) }); });
       if (sim.upright < 0.6 && sim.now.pos.distanceTo(eyePos) < 4.5) list.push({ at: sim.toWorld(V(0, 1, 0), sim.view.van), reach: 4.5, aim: 0.5, text: 'Put the van back on its wheels', run: () => net.send({ t: 'van', do: 'flip' }) });
     }
+    if (!me.leaving && indoors(body.pos)) for (const o of offers(line, net.slot, box, atScale())) list.push({ at: o.at, reach: LINE.reach + 0.25, aim: o.at.y < 0.6 ? 0.9 : 0.84, text: o.text, run: () => use(o.act, o.n) });
     let best: Use | null = null, score = 0;
     for (const u of list) {
       const v = V(u.at.x, u.at.y, u.at.z).sub(eyePos), d = v.length(), a = v.normalize().dot(lookDir);
@@ -283,6 +376,7 @@ async function boot() {
   };
   input.onTrigger = (down) => {
     if (!inGame) return;
+    if (me.post) { if (!down) release1(); else if (me.post !== 'stir' && me.post !== 'valve' && !me.work.on) { me.work.on = true; me.work.since = performance.now(); sendWork(); } return; }
     if (down) { if (holding() >= 0) { me.charging = true; me.charge = 0; } return; }
     if (me.charging) release(THREE.MathUtils.lerp(BOXES.throwMin, BOXES.throwMax, me.charge));
   };
@@ -308,7 +402,7 @@ async function boot() {
       net.send({ t: 'mark', p: [p.x, p.y, p.z] });
     },
     wave: () => emote('wave'), point: () => emote('point'), dance: () => emote('dance'),
-    drop: () => release(0),
+    drop: () => { if (hand() !== null) { const o = offers(line, net.slot, false, -1).find((x) => x.act === 'back'); if (o && Math.hypot(o.at.x - body.pos.x, o.at.z - body.pos.z) < LINE.reach) use('back', 0); else ui.notice(o ? 'Put it back where you got it' : 'Not on the floor. The rack, the table or the mistakes bin', 3); } else release(0); },
     lights: () => { if (mySeat() === 0) net.send({ t: 'van', do: 'lights' }); },
     flip: () => { if (mySeat() >= 0 || sim.now.pos.distanceTo(eyePos) < 5) net.send({ t: 'van', do: 'flip' }); },
     map: () => {
@@ -321,7 +415,7 @@ async function boot() {
   const myState = (): PlayerState => {
     const seat = mySeat(), t = performance.now(), mask = me.maskOn ? 0 : FLAG.maskOff, pitch = me.pitch;
     if (seat >= 0) return { t, x: VAN.eyes[seat].x, y: VAN.seatFeet.y, z: VAN.seatFeet.z, yaw: me.yaw, pitch, vx: 0, vz: 0, flags: FLAG.aboard | mask };
-    const flags = (body.crouched ? FLAG.crouch : 0) | (body.grounded ? 0 : FLAG.air) | mask | (holding() >= 0 ? FLAG.carry : 0);
+    const flags = (body.crouched ? FLAG.crouch : 0) | (body.grounded ? 0 : FLAG.air) | mask | (holding() >= 0 || hand() !== null ? FLAG.carry : 0);
     if (me.aboard) {
       const l = sim.toLocal(body.pos), yaw = Sim.yaw(sim.now.quat), c = Math.cos(yaw), s = Math.sin(yaw), { x, z } = body.vel;
       return { t, x: l.x, y: l.y, z: l.z, yaw: me.yaw - yaw, pitch, vx: x * c - z * s, vz: x * s + z * c, flags: flags | FLAG.aboard };
@@ -339,7 +433,7 @@ async function boot() {
     }
     el.style.display = show ? '' : 'none';
   };
-  let acc = 0, last = performance.now(), menuT = 0, frames = 0, both = false;
+  let beepT = 0, acc = 0, last = performance.now(), menuT = 0, frames = 0, both = false;
   // Step the graphics down when a few seconds in a row are too slow to play.
   const pace = { n: 0, t: 0, skip: 30, wait: 0 }, meter = { n: 0, t: 0 };
   const watchPace = (dt: number) => {
@@ -426,7 +520,8 @@ async function boot() {
 
     me.prev.copy(body.pos as THREE.Vector3); me.localPrev.copy(sim.toLocal(body.pos));
     withVan();
-    const l = Math.hypot(mx, mz) || 1, s = Math.sin(me.yaw), c = Math.cos(me.yaw), x = mx / l, z = mz / l, full = holding() >= 0;
+    if (me.post) { atPost(me.post); me.local.copy(sim.toLocal(body.pos)); return; }
+    const l = Math.hypot(mx, mz) || 1, s = Math.sin(me.yaw), c = Math.cos(me.yaw), x = mx / l, z = mz / l, full = holding() >= 0 || hand() !== null;
     const low = me.aboard && sim.inCargo({ x: body.pos.x, y: body.pos.y + 0.1, z: body.pos.z });
     if (input.jump && canClimb()) climb();
     body.step(STEP, { x: x * c + z * s, z: -x * s + z * c, sprint: input.sprint && mz < 0 && !full, crouch: input.crouch || low, jump: input.jump, slow: full ? 0.88 : 1 });
@@ -510,6 +605,14 @@ async function boot() {
         const swing = Math.sin(a * 2) * 0.012 * me.bob, back = me.charge * 0.12;
         boxes.mine.position.set(0, -0.52 + swing - me.pitch * 0.06, -0.72 + back);
         hold = { hands: HOLD.map((h) => h.clone().add(V(0, swing - me.pitch * 0.06, back))) as [THREE.Vector3, THREE.Vector3] };
+      } else if (me.post) {
+        const toCam = camera.matrixWorld.clone().invert();
+        hold = { hands: making.grips(me.post, line).map((g) => g.applyMatrix4(toCam)) as [THREE.Vector3, THREE.Vector3], open: me.post === 'tray' ? 0.7 : 0.1,
+          look: new THREE.Quaternion().setFromEuler(new THREE.Euler(me.pitch, wrapAngle(me.yaw - POSTS[me.post].yaw), 0, 'YXZ')) };      // the body stays upright when we look down
+      } else if (hand() !== null) {
+        const h = hand()!, wide = ITEM_GRIP[typeof h === 'number' ? 'tray' : h as 'sugar'], swing = Math.sin(a * 2) * 0.01 * me.bob, tray = typeof h === 'number', y = (tray ? -0.285 : h === 'sugar' ? -0.27 : -0.26) + swing, z = tray ? -0.7 : -0.58;
+        making.mine.position.y = swing;
+        hold = { hands: [V(-wide, y, z), V(wide, y, z)], open: 0.55 };
       }
       arms.update(dt, speed, body.grounded, me.phase, hold);
     }
@@ -519,11 +622,12 @@ async function boot() {
       carrier.updateMatrixWorld(true);
     };
     const hands = () => gripAt(sim.steer).map((g) => sim.toWorld(g, vv)) as [THREE.Vector3, THREE.Vector3];
+    const gripOf = (slot: number) => { const h = slot >= 0 ? line.hands[slot] : null; return h === null ? undefined : ITEM_GRIP[typeof h === 'number' ? 'tray' : h]; };
     shadowSelf.root.visible = inGame && settings.shadows > 0;
     if (shadowSelf.root.visible) {
       const aboard = seat >= 0 || me.aboard;
       riding(aboard, mineCarrier);
-      const ride: Ride = { yaw: aboard ? vanYaw() : 0, seat, hands: seat === 0 ? hands() : undefined };
+      const ride: Ride = { yaw: aboard ? vanYaw() : 0, seat, hands: seat === 0 ? hands() : me.post ? making.grips(me.post, line) : undefined, wide: gripOf(net.slot) };
       shadowSelf.update(aboard ? mine : { ...mine, x: feet.x, y: feet.y, z: feet.z }, dt, ride);
     }
 
@@ -531,13 +635,14 @@ async function boot() {
     const s = net.status === 'online' ? other.buf.sample(now) : null, theirSeat = seatOf(other.info?.slot ?? -1);
     if (s && other.info?.connected) {
       const aboard = other.aboard, p = theirSeat >= 0 ? V(VAN.eyes[theirSeat].x, VAN.seatFeet.y, VAN.seatFeet.z) : V(s.x, s.y, s.z);
+      const theirPost = line.posts[other.info.slot];
       other.state = s;
       if (aboard) sim.toWorld(p, vv, other.at); else other.at.copy(p);
       other.yaw = s.yaw + (aboard ? vanYaw() : 0);
       riding(aboard, other.carrier);
       place(other.carrier, aboard ? vanIn : indoors(other.at));
       other.avatar.root.visible = true;
-      other.avatar.update({ ...s, x: p.x, y: p.y, z: p.z }, dt, { yaw: aboard ? vanYaw() : 0, seat: aboard ? theirSeat : -1, hands: theirSeat === 0 ? hands() : undefined });
+      other.avatar.update({ ...s, x: p.x, y: p.y, z: p.z }, dt, { yaw: aboard ? vanYaw() : 0, seat: aboard ? theirSeat : -1, hands: theirSeat === 0 ? hands() : theirPost ? making.grips(theirPost, line) : undefined, wide: gripOf(other.info.slot) });
       const air = !!(s.flags & FLAG.air);
       if (other.wasAir && !air) sound.land(0.4, other.at);
       other.wasAir = air;
@@ -560,6 +665,18 @@ async function boot() {
       place(b, sim.inCargo(v.pos, vv) ? vanIn : indoors(v.pos));
     });
 
+    // How fast the paddle goes, per picture: on a slow computer one picture holds several steps.
+    if (me.post === 'stir' && dt > 0) { me.work.pace = damp(me.work.pace, Math.min(3, me.work.moved / dt / 3), 5, dt); me.work.speed = Math.min(1, me.work.pace); me.work.moved = 0; }
+    // The production line. Things in hands are drawn where the hands are.
+    const held = [0, 1].map((slot) => {
+      if (line.hands[slot] === null) return null;
+      const own = slot === net.slot, c = own ? inHands(feet, me.yaw, body.crouched) : inHands(other.at, other.yaw, !!((other.state?.flags ?? 0) & FLAG.crouch));
+      return own || (other.state && indoors(other.at)) ? { pos: c.pos.clone(), quat: c.quat.clone() } : null;
+    });
+    if (camIn) making.update(dt, line, inGame ? net.slot : -1, me.work, held, { indoors: true }, me.pitch);
+    const scale = atScale();
+    boxes.update(line.packs, myBox, scale);
+
     const people: Pusher[] = [];
     if (inGame && seat < 0 && !me.aboard) people.push({ x: feet.x, y: feet.y, z: feet.z, vx: mine.vx, vz: mine.vz });
     if (other.state && !other.aboard) people.push(other.state);
@@ -577,10 +694,12 @@ async function boot() {
     }
     if (!camIn || both) town.update(dt, world, { eye: eyePos, door: door.open });
 
-    const foul = camIn ? Math.max(0, 1 - house.air * 1.25) * (1 - me.mask) : 0;
+    // Cooking fumes: worst right over the vat, and only for a bare face.
+    const fumes = camIn && eyePos.x > 1.9 && eyePos.z < 1.1 ? Math.min(1, line.heat * 1.5) * THREE.MathUtils.smoothstep(6 - eyePos.distanceTo(house.vatSpot), 0, 4) : 0;
+    const foul = camIn ? Math.max(0, 1 - house.air * 1.25, fumes * 0.85) * (1 - me.mask) : 0;
     sound.update(dt, {
       pos: eyePos, dir: lookDir, spin: house.spin, mask: inGame ? me.mask : 0, effort: me.effort, foul, flap: house.curtains.map((c) => c.energy),
-      indoors: camIn ? 1 : 0, door: door.open, doorMoving: door.moving && !(world.solo && world.paused),
+      indoors: camIn ? 1 : 0, door: door.open, doorMoving: door.moving && !(world.solo && world.paused), line: camIn && inGame ? { ...making.noise, heat: line.heat } : { heat: 0, gas: 0, motor: 0, pour: 0, bears: 0 },
       van: { pos: vv.pos, speed: sim.speed, gas: sim.gas, skid: sim.skid, running: inGame && world.seats[0] >= 0 && !world.paused, horn: horn >= 0 && !world.paused, aboard: seat >= 0 || me.aboard },
     });
     setHorn(input.horn);
@@ -590,7 +709,10 @@ async function boot() {
     ui.drive(seat >= 0 ? { kmh: Math.round(Math.abs(sim.speed) * 3.6), reverse: sim.speed < -0.4, lights: world.lights, seat: seat as 0 | 1 } : null);
     ui.charge(me.charging ? Math.max(0.02, me.charge) : 0);
     const over = seat >= 0 && sim.upright < 0.6;
-    ui.hint(!inGame ? [] : over ? [['T', 'Back on the wheels'], ['E', 'Get out']]
+    ui.todo(inGame && seat < 0 && !me.map && indoors(eyePos) ? tasks(line, net.slot, myBox >= 0, scale, world.fans) : []);
+    ui.meter(inGame && !me.map ? reading() : null);
+    const POST_KEYS: Record<Post, [string, string][]> = { stir: [['Mouse', 'Stir in circles']], valve: [['A D', 'Less or more gas']], tap: line.alone ? [['Hold click', 'Pour'], ['A D', 'Slide the tray']] : [['Hold click', 'Pour']], tray: [['A D', 'Slide the tray']], scale: [['Hold click', 'Fill a bag']] };
+    ui.hint(!inGame ? [] : me.post ? [...POST_KEYS[me.post], ['E', 'Leave']] : over ? [['T', 'Back on the wheels'], ['E', 'Get out']]
       : seat === 0 ? [['Space', 'Handbrake'], ['F', 'Headlights'], ['H', 'Horn'], ['M', 'Map'], ['E', 'Get out']]
       : seat === 1 ? [['M', 'Map'], ['Q', 'Mark a spot'], ['E', 'Get out']]
       : myBox >= 0 ? [['G', 'Put it down'], ['Hold click', 'Throw']] : []);
@@ -603,20 +725,27 @@ async function boot() {
       });
     }
     ui.line(net.status === 'reconnecting' ? 'Reconnecting' : world.paused && !world.solo ? `Paused until ${friend()} is back. They can rejoin with code ${net.code}`
-      : inGame && !other.info && !world.solo ? `You're alone. Send your friend the code ${net.code}` : foul > 0.35 ? 'The air is bad. Put your respirator on (R)' : '');
+      : inGame && !other.info && !world.solo ? `You're alone. Send your friend the code ${net.code}` : foul > 0.35 ? (fumes * 0.85 > 1 - house.air * 1.25 ? 'Cooking fumes. Put your respirator on (R)' : 'The air is bad. Put your respirator on (R)') : '');
 
-    view.render(dt, camIn ? (both ? [town.scene, house.scene] : [house.scene]) : both ? [house.scene, town.scene] : [town.scene], { mask: inGame ? me.mask : 0, fog: Math.min(1, me.fog), foul: inGame ? foul : 0 },
+    // Mirrors first: they are part of the picture that follows.
+    const scenes = camIn ? (both ? [town.scene, house.scene] : [house.scene]) : both ? [house.scene, town.scene] : [town.scene];
+    const reverse = seat >= 0 && (sim.speed < -0.15 || (seat === 0 && input.moveZ > 0 && sim.speed < 0.3));
+    if (inGame) mirrors.draw(dt, view.gl, scenes, camera, seat >= 0, reverse, sim.steer);
+    if (inGame && world.seats[0] >= 0 && sim.speed < -0.3 && !world.paused) { if ((beepT -= dt) <= 0) { beepT = 0.9; sound.reverse(sim.toWorld(V(0, 0.8, 2.8), vv)); } } else beepT = 0;
+
+    view.render(dt, scenes, { mask: inGame ? me.mask : 0, fog: Math.min(1, me.fog), foul: inGame ? foul : 0 },
       Math.abs(vv.pos.x - DOOR.x) < 4 && Math.abs(vv.pos.z) < 6 ? null : doorway);                // a van halfway through sticks out of the opening
   };
 
   // Sent on a timer, not per frame, so a slow computer still reports steadily.
-  let simBefore = V();
+  let simBefore = V(), workT = 0;
   setInterval(() => {
     if (!inGame || net.status !== 'online') return;
     if (sim.host && !world.paused) {
       const moving = sim.velocity.length() > 0.03 || sim.steer !== 0 || sim.now.pos.distanceTo(simBefore) > 0.002 || world.held.some((h) => h >= 0) || thumps.some((b) => b.vel.length() > 0.03);
       if (moving || ++simT % 10 === 0) { net.sendSim(sim.frame(performance.now())); simBefore.copy(sim.now.pos); }
     }
+    if (me.post && ++workT % 2 === 0) sendWork();
     const s = myState(), still = Math.hypot(s.vx, s.vz) < 0.01 && body.grounded;
     if (still && ++sendT % 6 && !input.active) return;
     net.sendState(s);
@@ -633,7 +762,7 @@ async function boot() {
   Object.assign(window, { __game: {
     input, net, me, body, view, house, town, sim, van, door, physics, settings, begin,
     get inGame() { return inGame; }, get world() { return world; }, get other() { return other.state; }, get otherAt() { return other.at; }, get otherVisible() { return other.avatar.root.visible; },
-    get frames() { return frames; }, get peers() { return peers; }, get seat() { return mySeat(); }, get holding() { return holding(); }, get both() { return both; }, get use() { return target()?.text ?? null; },
+    get frames() { return frames; }, get peers() { return peers; }, get seat() { return mySeat(); }, get holding() { return holding(); }, get line() { return line; }, get post() { return me.post; }, get hand() { return hand(); }, making, mirrors, setLine, get both() { return both; }, get use() { return target()?.text ?? null; },
     spawn, act: (n: Action) => actions[n](), trigger: (d: boolean) => input.onTrigger(d), screen: (s: Parameters<Ui['screen']>[0]) => ui.screen(s),
   } });
 }

@@ -95,3 +95,65 @@ export const JOB = {
   boxes: 2,
   radius: 1.9,
 };
+
+/** The production line: suit up, mix, cook, pour, cool, bag. */
+export const LINE = {
+  recipe: {
+    /** Scoops in a batch, and the most the vat takes. */
+    need: 6, max: 9,
+    /** Every recipe starts from this. The rest of the scoops are drawn at random. */
+    base: { sugar: 2, wobble: 1, blue: 1, regret: 0 },
+    /** Quality lost for each scoop too many or too few. */
+    wrong: 0.12,
+  },
+  gas: {
+    /** How fast the valve turns, from shut (0) to open (1) per second. */
+    turn: 0.45,
+    /** Seconds the vat takes to follow the flame, and how hot full gas would get it. */
+    lag: 6, power: 1.35,
+    /** The supply wavers: at most this much, changing every so many seconds. */
+    surge: 0.24, surgeSeconds: [4, 8],
+  },
+  heat: { low: 0.55, high: 0.74, boil: 1 },
+  cook: {
+    /** With good stirring in the green. Below the green it hardly cooks at all. */
+    seconds: 22, coldRate: 0.25,
+    /** Quality lost per second when too hot, and when nobody stirs. */
+    burn: 0.05, stick: 0.035, worst: 0.7, boilOver: 0.15,
+    /** Below this it counts as not stirring. */
+    lazy: 0.25,
+    /** After this much cooking the recipe is final. */
+    closed: 0.15,
+  },
+  /** Someone alone may clip the paddle to the motor. Slower than a person, and it jams. */
+  clamp: { stir: 0.7, jamSeconds: [8, 14] },
+  pour: { trays: 3, lanes: 3, spare: 0.9, scrapings: 2.4, laneSeconds: 1.5, aloneFlow: 0.75, slide: 1.7, full: 0.85, spill: 0.35 },
+  /** On the rack. With the fans off it takes far longer. Left too long it goes hard. */
+  cool: { seconds: 20, fansOff: 0.35, elsewhere: 0.12, graceSeconds: 30, hardPerSecond: 1.2, hardMost: 45, sticky: 60 },
+  bag: { perBox: 4, grams: 250, bear: 9, flow: [80, 125], good: 14, bad: 80, longest: 6 },
+  /** Quality lost each time dirty gloves or a bare face get near the candy. */
+  dirt: 0.07, dirtWorst: 0.42,
+  /** How much of the clean air one second of burning, or one boil-over, uses up. */
+  smoke: 0.09, boilSmoke: 0.45,
+  trays: 4,
+  /** Boxes left over from last night, so the van has something to do at once. */
+  leftovers: 2, leftoverQuality: 66,
+  reach: 2.1,
+};
+/** How paddles, sacks and trays are reached: where things are, and where you stand to work them. */
+export const STATIONS = {
+  suit: { x: 1.7, y: 1.4, z: -4.75 },
+  sugar: { x: 10.8, y: 0.8, z: -6.4 }, wobble: { x: 6.35, y: 1.08, z: -8.3 }, regret: { x: 7.5, y: 1.08, z: -8.3 }, blue: { x: 2.75, y: 0.95, z: -6.45 },
+  vat: { x: 4.2, y: 1.1, z: -6.9 }, motor: { x: 4.2, y: 1.5, z: -6.9 }, drain: { x: 3.75, y: 0.42, z: -6.1 },
+  mould: { x: 8.75, y: 0.95, z: -8.3 }, spout: { x: 5.52, y: 0.72, z: -6.9 },
+  rack: [{ x: 10.05, y: 0.72, z: -8.45 }, { x: 10.05, y: 1.12, z: -8.45 }, { x: 10.05, y: 1.52, z: -8.45 }],
+  table: { x: 6.35, y: 0.94, z: -3.9 }, box: { x: 8.32, y: 1.14, z: -3.9 }, bin: { x: 10.7, y: 0.8, z: -0.4 },
+};
+/** `at` is what you hold, `x` `z` where your feet go, `yaw` and `pitch` where you look. */
+export const POSTS = {
+  stir: { at: { x: 4.2, y: 1.2, z: -6.15 }, x: 4.2, z: -5.42, yaw: 0, pitch: -0.52 },
+  valve: { at: { x: 2.36, y: 1.36, z: -4.75 }, x: 3.02, z: -4.75, yaw: Math.PI / 2, pitch: -0.13 },
+  tap: { at: { x: 5.02, y: 1.28, z: -6.2 }, x: 5.2, z: -5.55, yaw: -0.22, pitch: -0.62 },
+  tray: { at: { x: 5.6, y: 0.85, z: -6.9 }, x: 6.28, z: -6.9, yaw: Math.PI / 2, pitch: -0.85 },
+  scale: { at: { x: 7.3, y: 1.1, z: -3.85 }, x: 7.3, z: -3.02, yaw: 0, pitch: -0.55 },
+};

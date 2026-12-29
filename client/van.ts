@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BOXES, DOOR, DOOR_BUTTONS, VAN } from '../shared/config';
+import { BOXES, DOOR, DOOR_BUTTONS, LINE, VAN } from '../shared/config';
+import { boxGrade, GRADES, packed } from '../shared/line';
 import type { Assets } from './assets';
 import type { Physics } from './physics';
 import { damp } from './avatar';
@@ -137,31 +138,67 @@ export class VanView {
   }
 }
 
+interface BoxView { root: THREE.Group; closed: THREE.Group; open: THREE.Group; flaps: THREE.Group; bags: THREE.Mesh[]; stamp: THREE.Mesh; key: string }
 /** The candy, boxed. Totally candy. */
 export class BoxViews {
   readonly boxes: THREE.Object3D[] = [];
   /** The one in your own hands. */
   readonly mine: THREE.Object3D;
+  private views: BoxView[] = [];
+  private stamps: THREE.Texture[];
   constructor(assets: Assets) {
     const src = assets.props.get('cardboard_box_01')!.scene;
     src.updateMatrixWorld(true);
     const b = new THREE.Box3().setFromObject(src, true), c = b.getCenter(new THREE.Vector3()), d = b.getSize(new THREE.Vector3()), s = BOXES.size;
     const map = label(['BLUE BEAR', 'CANDY', 'THIS WAY UP, WE THINK'], '#1746a0', '#f2f4f8', 512, 300), paint = new THREE.MeshStandardMaterial({ map, roughness: 0.75 });
-    const make = () => {
-      const g = new THREE.Group(), m = src.clone();
+    this.stamps = GRADES.map((g) => canvasTexture(128, 128, (x) => {
+      x.fillStyle = '#efe6cf'; x.fillRect(0, 0, 128, 128); x.strokeStyle = x.fillStyle = g === 'A' || g === 'B' ? '#1d5c3b' : g === 'C' ? '#8a6a12' : '#a3262a';
+      x.lineWidth = 6; x.strokeRect(9, 9, 110, 110); x.textAlign = 'center'; x.font = '700 96px "Barlow Condensed", sans-serif'; x.fillText(g, 64, 92); x.font = '600 15px "Barlow Condensed", sans-serif'; x.fillText('GRADE', 64, 110);
+    }));
+    // Looking into an open box: walls falling away to a dark floor.
+    const inside = new THREE.MeshStandardMaterial({ roughness: 0.95, map: canvasTexture(128, 176, (g, w, h) => {
+      const wall = (pts: number[][], col: string) => { g.fillStyle = col; g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.fill(); }, m = 26;
+      wall([[0, 0], [w, 0], [w - m, m], [m, m]], '#6e5236'); wall([[0, h], [w, h], [w - m, h - m], [m, h - m]], '#7d5f40'); wall([[0, 0], [m, m], [m, h - m], [0, h]], '#5f462d'); wall([[w, 0], [w - m, m], [w - m, h - m], [w, h]], '#75583b');
+      g.fillStyle = '#33251a'; g.fillRect(m, m, w - 2 * m, h - 2 * m); g.strokeStyle = '#b08c62'; g.lineWidth = 4; g.strokeRect(2, 2, w - 4, h - 4);
+    }) });
+    const card = new THREE.MeshStandardMaterial({ color: 0xa9845a, roughness: 0.9, side: THREE.DoubleSide }), tape = new THREE.MeshStandardMaterial({ color: 0x2b61c8, roughness: 0.35 });
+    const jelly = new THREE.MeshPhysicalMaterial({ color: 0x2f6bff, roughness: 0.2, clearcoat: 0.6, emissive: 0x0530c8, emissiveIntensity: 0.25 }), pillow = new THREE.SphereGeometry(1, 14, 10);
+    const make = (): BoxView => {
+      const root = new THREE.Group(), m = src.clone(), closed = new THREE.Group(), open = new THREE.Group(), flaps = new THREE.Group(), top = s.y / 2;
       m.scale.set(s.x / d.x, s.y / d.y, s.z / d.z); m.position.copy(c).multiply(m.scale).negate();
-      g.add(m);
-      for (const side of [-1, 1]) {
-        const p = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.2), paint);
-        p.position.set(side * (s.x / 2 + 0.003), 0, 0); p.rotation.y = side * Math.PI / 2; g.add(p);
+      root.add(m, closed, open);
+      for (const side of [-1, 1]) { const p = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.2), paint); p.position.set(side * (s.x / 2 + 0.003), 0, 0); p.rotation.y = side * Math.PI / 2; closed.add(p); }
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.07, s.z), tape); strip.rotation.x = -Math.PI / 2; strip.position.y = top + 0.003; closed.add(strip);
+      const stamp = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.17), new THREE.MeshStandardMaterial({ roughness: 0.8 })); stamp.rotation.set(-Math.PI / 2, 0, 0.12); stamp.position.set(0.14, top + 0.004, 0.18); closed.add(stamp);
+      const hole = new THREE.Mesh(new THREE.PlaneGeometry(s.x - 0.02, s.z - 0.02), inside); hole.rotation.x = -Math.PI / 2; hole.position.y = top + 0.004; open.add(hole, flaps);
+      for (const k of [-1, 1]) {
+        const f = new THREE.Mesh(new THREE.PlaneGeometry(0.2, s.z - 0.02).rotateX(-Math.PI / 2).translate(k * 0.1, 0, 0), card); f.position.set(k * s.x / 2, top, 0); f.rotation.z = k * -0.5;
+        const e = new THREE.Mesh(new THREE.PlaneGeometry(s.x - 0.02, 0.2).rotateX(-Math.PI / 2).translate(0, 0, k * 0.1), card); e.position.set(0, top, k * s.z / 2); e.rotation.x = k * 0.6; flaps.add(f, e);
       }
-      g.traverse((o) => { o.castShadow = o.receiveShadow = true; });
-      return g;
+      const bags = Array.from({ length: LINE.bag.perBox }, (_, i) => { const p = new THREE.Mesh(pillow, jelly); p.scale.set(0.105, 0.05, 0.14); p.position.set((i % 2 ? 1 : -1) * 0.115, top - 0.012, (i < 2 ? -1 : 1) * 0.155); open.add(p); return p; });
+      root.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+      for (const o of [strip, stamp, hole]) o.castShadow = false;
+      return { root, closed, open, flaps, bags, stamp, key: '' };
     };
-    for (const _ of BOXES.home) this.boxes.push(make());
-    this.mine = make();
+    for (const _ of BOXES.home) this.views.push(make());
+    this.views.push(make());
+    this.views.slice(0, -1).forEach((v) => this.boxes.push(v.root));
+    this.mine = this.views.at(-1)!.root;
     this.mine.traverse((o) => { o.layers.set(HANDS); o.castShadow = false; });
     this.mine.visible = false;
+    this.views.forEach((v) => this.show(v, 0, 0, false));
+  }
+  private show(v: BoxView, n: number, q: number, flaps: boolean) {
+    const full = packed({ n }), g = GRADES.indexOf(boxGrade({ n, q })), key = `${n}|${g}|${flaps}`;
+    if (key === v.key) return;
+    v.key = key; v.closed.visible = full; v.open.visible = !full; v.flaps.visible = flaps;
+    v.bags.forEach((b, i) => { b.visible = i < n; });
+    const m = v.stamp.material as THREE.MeshStandardMaterial; if (m.map !== this.stamps[g]) { m.map = this.stamps[g]; m.needsUpdate = true; }
+  }
+  /** `inHand`: the box we carry ourselves, `atScale`: the one being filled, or -1. */
+  update(packs: { n: number; q: number }[], inHand: number, atScale: number) {
+    packs.forEach((p, i) => this.show(this.views[i], p.n, p.q, i === atScale));
+    if (inHand >= 0) this.show(this.views.at(-1)!, packs[inHand].n, packs[inHand].q, false);
   }
 }
 

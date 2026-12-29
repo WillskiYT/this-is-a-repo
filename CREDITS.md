@@ -12,4 +12,4 @@ Every downloaded asset is CC0 (public domain). Credit is not required, but these
 
 Fonts: Barlow Condensed (Jeremy Tribby) and Courier Prime (Quote-Unquote Apps), SIL Open Font License 1.1.
 
-Made for this game: the hazmat suit, gloves and boots (cloth-simulated over the Quaternius body by `tools/build_character.py`), the gummy bear (`tools/build_gummy.py`), the van (`tools/build_van.py`), the town's buildings, shops and sky, and all sounds, signs, ducts, curtains, tables and the vat.
+Made for this game: the hazmat suit, gloves and boots (cloth-simulated over the Quaternius body by `tools/build_character.py`), the gummy bear (`tools/build_gummy.py`), the van (`tools/build_van.py`), the town's buildings, shops and sky, and all sounds, signs, ducts, curtains, tables, and the production line: vat, trays, valve, tap, scale and rack.

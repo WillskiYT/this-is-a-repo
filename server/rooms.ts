@@ -1,8 +1,10 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { AIR, BOXES, DOOR_BUTTONS, JOB, NET, SHIFT, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
+import { AIR, BOXES, DOOR, DOOR_BUTTONS, JOB, LINE, NET, SHIFT, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
+import { offers, packed } from '../shared/line';
 import { homeOf, startFrame } from '../shared/start';
 import { FLAG, SIM_VAN, type ClientMsg, type JoinError, type PackedState, type PeerInfo, type Placement, type ServerMsg, type WorldState } from '../shared/protocol';
 import { ADDRESSES } from '../shared/town';
+import { ProductionLine } from './line';
 
 /** What a room needs from a connection. Keeps the rules testable without a network. */
 export interface Link { send(m: ServerMsg): void; close(): void }
@@ -20,12 +22,15 @@ export class Room {
   /** Boxes already counted as delivered, until the host has taken them away. */
   private gone = new Set<number>();
   private soloPause = false;
+  readonly making: ProductionLine;
+  private lineSent = '';
 
   constructor(readonly code: string, solo = false, private random: () => number = Math.random) {
     this.world = {
       fans: true, air: 1, paused: false, minutes: SHIFT.startMinutes, solo, door: false, back: false, lights: false, host: 0,
       seats: [-1, -1], held: BOXES.home.map(() => -1), job: { to: this.nextJob(-1), done: 0, need: JOB.boxes, total: 0 },
     };
+    this.making = new ProductionLine(random, (k, slot, v) => this.send({ t: 'note', k, slot, v }));
   }
   private nextJob(last: number) {
     const to = Math.floor(this.random() * ADDRESSES.length);
@@ -36,6 +41,16 @@ export class Room {
   get peers(): PeerInfo[] { return this.slots.map((s, slot) => ({ slot, name: s.name, connected: !!s.link })); }
   get connected() { return this.slots.filter((s) => s.link).length; }
 
+  /** Tells everyone about the production line, if anything they can see has changed. */
+  private sendLine(force = false) {
+    const line = this.making.view(), text = JSON.stringify(line);
+    if (force || text !== this.lineSent) { this.lineSent = text; this.send({ t: 'line', line }); }
+  }
+  /** The box standing on the packing table, or -1. */
+  private get atScale() {
+    const s = STATIONS.box;
+    return this.world.held.findIndex((h, id) => { const [x, y, z] = this.box(id); return h < 0 && Math.hypot(x - s.x, z - s.z) < 0.5 && Math.abs(y - s.y) < 0.35; });
+  }
   send(m: ServerMsg, except = -1) { this.slots.forEach((s, i) => { if (i !== except) s.link?.send(m); }); }
 
   add(link: Link, name: string, token: string | undefined, takeover: boolean): number | JoinError {
@@ -66,11 +81,13 @@ export class Room {
     this.soloPause = false;
     this.updatePause();
     this.pickHost();
-    link.send({ t: 'joined', code: this.code, slot: i, token: s.token, peers: this.peers, world: this.world, last: s.last, sim: this.sim });
+    this.making.setAlone(this.connected < 2);
+    link.send({ t: 'joined', code: this.code, slot: i, token: s.token, peers: this.peers, world: this.world, last: s.last, sim: this.sim, line: this.making.view() });
     // Show the newcomer where everyone already stands.
     this.slots.forEach((o, j) => { if (j !== i && o.link && o.last) link.send({ t: 's', slot: j, s: o.last }); });
     this.send({ t: 'peers', peers: this.peers }, i);
     this.send({ t: 'world', world: this.world }, i);
+    this.sendLine();
     return i;
   }
 
@@ -79,11 +96,14 @@ export class Room {
     if (!s || s.link !== link) return;          // already replaced by a newer connection
     s.link = null;
     this.release(slot);
+    this.making.release(slot);
+    this.making.setAlone(this.connected < 2);
     this.updatePause();
     this.pickHost();
     if (!this.connected) this.emptySince = Date.now();
     this.send({ t: 'peers', peers: this.peers });
     this.send({ t: 'world', world: this.world });
+    this.sendLine();
   }
 
   /** The night pauses while someone who was playing is missing. */
@@ -151,7 +171,7 @@ export class Room {
         const old = w.seats.indexOf(slot);
         if (m.seat < 0) { if (old >= 0) { w.seats[old] = -1; changed(); } break; }
         const d = VAN.doors[m.seat], speed = Math.hypot(this.sim[8], this.sim[10]);
-        if (w.seats[m.seat] >= 0 || w.held.includes(slot) || (old < 0 && (speed > 3 || !this.near(slot, this.fromVan(d.x, 0, d.z), VAN.reach)))) { refused(); break; }
+        if (w.seats[m.seat] >= 0 || w.held.includes(slot) || this.making.busy(slot) || (old < 0 && (speed > 3 || !this.near(slot, this.fromVan(d.x, 0, d.z), VAN.reach)))) { refused(); break; }
         if (old >= 0) w.seats[old] = -1;
         w.seats[m.seat] = slot;
         this.pickHost(); changed();
@@ -162,7 +182,7 @@ export class Room {
         this.sim = m.f; this.send({ t: 'sim', f: m.f }, slot); this.deliveries();
         break;
       case 'grab': {
-        if (w.held[m.id] >= 0 || w.held.includes(slot) || w.seats.includes(slot) || this.gone.has(m.id) || !this.near(slot, this.box(m.id), BOXES.reach)) { refused(); break; }
+        if (w.held[m.id] >= 0 || w.held.includes(slot) || w.seats.includes(slot) || this.making.busy(slot) || this.gone.has(m.id) || !this.near(slot, this.box(m.id), BOXES.reach)) { refused(); break; }
         w.held[m.id] = slot; changed();
         break;
       }
@@ -184,7 +204,20 @@ export class Room {
         break;
       }
       case 'horn': if (w.seats[0] === slot || !m.on) this.send({ t: 'horn', slot, on: m.on }, slot); break;
-      case 's': if (m.s[8] & FLAG.aboard && !this.inVan(m.s)) break; s.last = m.s; this.send({ t: 's', slot, s: m.s }, slot); break;
+      case 's': if (m.s[8] & FLAG.aboard && !this.inVan(m.s)) break; s.last = m.s; this.send({ t: 's', slot, s: m.s }, slot);
+        if (this.where(slot)[0] < DOOR.x - 0.4 && this.making.outside(slot)) this.sendLine();
+        break;
+      case 'do': {
+        const o = w.paused || w.seats.includes(slot) ? undefined : offers(this.making.line, slot, w.held.includes(slot), this.atScale).find((x) => x.act === m.act && x.n === m.n);
+        if (!o || !this.near(slot, [o.at.x, o.at.y, o.at.z], LINE.reach)) { s.link?.send({ t: 'line', line: this.making.view() }); break; }
+        if (o.act === 'box') {
+          const id = w.held.indexOf(slot);
+          w.held[id] = -1; this.put([[id, STATIONS.box.x, STATIONS.box.y, STATIONS.box.z, 0, 0, 0]]); changed();
+        }
+        this.making.act(slot, o, !((s.last?.[8] ?? 0) & FLAG.maskOff)); this.sendLine(true);
+        break;
+      }
+      case 'work': if (!w.paused) this.making.work(slot, m, m.v, this.atScale); break;
       case 'emote': this.send({ t: 'emote', slot, e: m.e }, slot); break;
       case 'mark': this.send({ t: 'mark', slot, p: m.p }, slot); break;
       case 'echo': s.link?.send({ t: 'echo', c: m.c }); break;
@@ -209,12 +242,17 @@ export class Room {
       if (!there) { this.gone.delete(id); continue; }
       if (this.gone.has(id)) continue;
       this.gone.add(id);
+      const p = this.making.line.packs[id];
+      if (!packed(p)) { this.send({ t: 'note', k: 'unfinished', slot: -1 }); continue; }
+      const q = p.q / p.n;
+      this.making.emptied(id);
       w.job.done++; w.job.total++;
       const finished = w.job.done >= w.job.need, to = w.job.to;
       if (finished) { w.job.to = this.nextJob(to); w.job.done = 0; }
       this.slots[w.host]?.link?.send({ t: 'put', boxes: [homeOf(id)] });
-      this.send({ t: 'delivered', to, finished });
+      this.send({ t: 'delivered', to, finished, q });
       this.send({ t: 'world', world: w });
+      this.sendLine();
       if (finished) break;
     }
   }
@@ -222,8 +260,9 @@ export class Room {
   tick(dt: number) {
     if (this.world.paused || !this.connected) return;
     const w = this.world, before = Math.round(w.air * 50);
-    w.air = Math.min(1, Math.max(0, w.air + (w.fans ? dt / AIR.clearSeconds : -dt / AIR.foulSeconds)));
+    w.air = Math.min(1, Math.max(0, w.air + (w.fans ? dt / AIR.clearSeconds : -dt / AIR.foulSeconds) - this.making.tick(dt, w.fans)));
     if (Math.round(w.air * 50) !== before) this.send({ t: 'world', world: w });
+    this.sendLine();
   }
 }
 

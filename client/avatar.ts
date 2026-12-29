@@ -31,6 +31,7 @@ function workerMaterials(src: THREE.Object3D) {
     ['mask', new THREE.MeshStandardMaterial({ map: mask, color: 0xb8bcb8, roughness: 0.42, vertexColors: true })],
     ['canister', new THREE.MeshStandardMaterial({ color: 0x39453a, roughness: 0.45, metalness: 0.5, vertexColors: true })],
     ['balaclava', new THREE.MeshStandardMaterial({ color: 0x111114, roughness: 0.95 })],
+    ['clean', new THREE.MeshStandardMaterial({ color: 0x2f86d8, roughness: 0.5, vertexColors: true, side: THREE.DoubleSide })],
   ]);
   return suitMats;
 }
@@ -112,6 +113,12 @@ class Rig {
       b.quaternion.slerp(this.rest.get(b)!, k);
     }
   }
+  private gloves = false;
+  setGloves(clean: boolean) {
+    const m = this.meshes.get('rubber');
+    if (!m || clean === this.gloves) return;
+    this.gloves = clean; m.material = suitMats!.get(clean ? 'clean' : 'rubber')!;
+  }
   setTime(n: string, t: number) { this.actions.get(n)!.time = t; }
   weight(n: string, w: number) { this.actions.get(n)!.weight = w; }
   duration(n: string) { return this.actions.get(n)!.getClip().duration; }
@@ -128,10 +135,12 @@ export interface Ride {
   seat: number;
   /** Where the hands go, in world space. */
   hands?: [THREE.Vector3, THREE.Vector3];
+  /** Half the width of what they carry. */
+  wide?: number;
 }
 const STANDING: Ride = { yaw: 0, seat: -1 };
 /** Centre of a carried box, seen from the feet: up and forward. */
-export const CARRY = { y: 1.06, z: 0.5 };
+export const CARRY = { y: 1.06, z: 0.5, wide: 0.27 };
 
 export const EMOTE_SECONDS: Record<Emote, number> = { wave: 2.2, point: 1.8, dance: 6 };
 
@@ -141,6 +150,7 @@ export class Avatar {
   private rig: Rig;
   private phase = 0; private idleT = Math.random() * 5; private airW = 0; private crouchW = 0; private speed = 0;
   private lean = 0; private emote: Emote | null = null; private emoteT = 0; private emoteW = 0;
+  private busyW = 0; private lastHands: [THREE.Vector3, THREE.Vector3] | null = null;
   /** Called when a foot lands. */
   onStep: (speed: number) => void = () => {};
 
@@ -226,9 +236,14 @@ export class Avatar {
     r.turn(r.bone('neck'), right, s.pitch * 0.3);
     r.turn(r.bone('head'), right, s.pitch * 0.35);
     this.carryW = damp(this.carryW, s.flags & FLAG.carry ? 1 : 0, 14, dt);
-    if (this.carryW > 0.02) {
+    const wide = ride.wide ?? CARRY.wide;
+    if (ride.hands) this.lastHands = ride.hands;
+    this.busyW = damp(this.busyW, ride.hands ? 1 : 0, 11, dt);
+    if (this.busyW > 0.02 && this.lastHands) {                         // working at a machine
+      this.lastHands.forEach((at, i) => { const k = i ? 1 : -1; r.grab(i ? 'R' : 'L', at, new THREE.Vector3(right.x * k * 0.7, -1, right.z * k * 0.7), this.busyW); });
+    } else if (this.carryW > 0.02) {
       for (const [side, k] of [['L', -1], ['R', 1]] as const) {
-        const at = new THREE.Vector3(right.x * k * 0.27, CARRY.y - 0.12, right.z * k * 0.27).add(new THREE.Vector3(-Math.sin(facing), 0, -Math.cos(facing)).multiplyScalar(CARRY.z - 0.04));
+        const at = new THREE.Vector3(right.x * k * wide, CARRY.y - 0.12, right.z * k * wide).add(new THREE.Vector3(-Math.sin(facing), 0, -Math.cos(facing)).multiplyScalar(CARRY.z - 0.04));
         at.y -= this.crouchW * 0.5;
         r.grab(side, at.add(this.root.getWorldPosition(va.clone())), new THREE.Vector3(right.x * k * 0.7, -1, right.z * k * 0.7), this.carryW);
         r.open(side, this.carryW * 0.8);
@@ -253,6 +268,8 @@ export class Avatar {
       ride.hands.forEach((at, i) => { r.grab(i ? 'R' : 'L', at, side.clone().multiplyScalar(i ? 0.6 : -0.6).setY(-1), 1); r.open(i ? 'R' : 'L', 0.15); });
     }
   }
+  /** Fresh blue gloves, or the grubby black ones. */
+  setClean(on: boolean) { this.rig.setGloves(on); }
   headPosition(out: THREE.Vector3) { return this.rig.bone('head').getWorldPosition(out); }
 }
 
@@ -291,6 +308,7 @@ export class FirstPersonArms {
     this.root.traverse((o) => o.layers.set(HANDS));
   }
   play(e: Emote) { this.emote = e; this.emoteT = 0; }
+  setClean(on: boolean) { this.rig.setGloves(on); }
   /** Reach out to press or grab something. */
   reach() { this.use = 1; }
   look(dx: number, dy: number) { this.sway.x = THREE.MathUtils.clamp(this.sway.x + dx * 0.0004, -0.05, 0.05); this.sway.y = THREE.MathUtils.clamp(this.sway.y + dy * 0.0004, -0.05, 0.05); }
@@ -298,7 +316,7 @@ export class FirstPersonArms {
   /**
    * `hands`: where to hold on, in camera space. `look`: how the head is turned in the seat, so the body stays facing forwards.
    */
-  update(dt: number, speed: number, grounded: boolean, stepPhase: number, hold?: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion }) {
+  update(dt: number, speed: number, grounded: boolean, stepPhase: number, hold?: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number }) {
     const r = this.rig;
     this.idle += dt;
     this.use = Math.max(0, this.use - dt * 2.6);
@@ -333,7 +351,7 @@ export class FirstPersonArms {
       0.02 - reach * 0.1 - (this.emote && this.emote !== 'dance' ? this.emoteW : 0) * 0.3,
     );
   }
-  private grip(hold: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion }) {
+  private grip(hold: { hands?: [THREE.Vector3, THREE.Vector3]; look?: THREE.Quaternion; open?: number }) {
     const r = this.rig;
     if (hold.look) this.hold.quaternion.copy(hold.look).invert(); else this.hold.quaternion.identity();
     this.hold.position.set(0, -PLAYER.eye + 0.1, hold.look ? 0.1 : 0.04).applyQuaternion(this.hold.quaternion);
@@ -342,7 +360,7 @@ export class FirstPersonArms {
     (['L', 'R'] as const).forEach((side, i) => {
       const k = i ? 1 : -1, at = hold.hands ? hold.hands[i].clone() : new THREE.Vector3(k * 0.17, -0.72, -0.42).applyQuaternion(this.hold.quaternion);
       r.grab(side, this.root.localToWorld(at), new THREE.Vector3(k * 0.8, -1, 0.1).applyQuaternion(q), 1);
-      r.open(side, hold.look ? 0.12 : 0.85);
+      r.open(side, hold.open ?? (hold.look ? 0.12 : 0.85));
     });
   }
   private pose(side: 'L' | 'R', sign: number, lift: number, reach: number) {

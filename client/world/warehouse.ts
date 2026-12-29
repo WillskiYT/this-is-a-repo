@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOXES, DOOR, VENT_SWITCH } from '../../shared/config';
+import { BOXES, DOOR, POSTS, STATIONS, VENT_SWITCH } from '../../shared/config';
 import type { WorldState } from '../../shared/protocol';
 import type { Assets } from '../assets';
 import { GROUP, type Physics } from '../physics';
@@ -37,7 +37,10 @@ export class Warehouse {
   /** Lights that only add polish. Low graphics goes without them: every light costs time on every pixel. */
   private extraLights: THREE.Light[] = [];
   private hazeUniforms = { uTime: { value: 0 }, uHaze: { value: 0.3 } };
-  private liquid!: THREE.ShaderMaterial | THREE.MeshPhysicalMaterial;
+  private liquid!: THREE.MeshPhysicalMaterial; private surface!: THREE.Mesh; private glowBlue!: THREE.PointLight;
+  /** What the vat looks like: how full, how blue, how hot and how burnt, each 0 to 1. The production line sets it. */
+  readonly vat = { level: 0, blue: 0, heat: 0, burnt: 0 };
+  private shown = { level: 0, blue: 0, heat: 0, burnt: 0 };
   private liquidTime = { value: 0 };
   private dust!: THREE.Points; private steam!: THREE.InstancedMesh; private cones: THREE.Mesh[] = [];
   private t = 0;
@@ -192,13 +195,14 @@ export class Warehouse {
   }
 
   private production(b: Builder) {
-    // Packing table with trays of extremely normal gummy bears.
+    const S = STATIONS;
+    // The packing table, a side table with yesterday's extremely normal gummy bears, and the ingredient bench.
     this.table(b, 7.3, -3.9, 3.0, 1.0);
     this.table(b, 10.9, -3.4, 1.0, 3.2);
     this.table(b, 7.6, -8.35, 3.4, 0.9);
     const tray = new THREE.MeshStandardMaterial({ color: 0xbfc5c9, roughness: 0.3, metalness: 0.9 });
     const spots: THREE.Matrix4[] = [], o = new THREE.Object3D();
-    const trays = [[6.3, -3.9, 0], [7.3, -3.9, 0], [8.3, -3.9, 0.05], [10.9, -4.3, Math.PI / 2], [10.9, -3.4, Math.PI / 2 + 0.06]];
+    const trays = [[10.9, -4.3, Math.PI / 2], [10.9, -3.4, Math.PI / 2 + 0.06]];
     let seed = 3;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) % 10000) / 10000;
     for (const [tx, tz, yaw] of trays) {
@@ -235,20 +239,26 @@ export class Warehouse {
     b.mesh(new THREE.LatheGeometry(prof, 48), steel, vx, 0, vz);
     for (let i = 0; i < 4; i++) { const a = (i + 0.5) * (Math.PI / 2); b.box(steel, vx + Math.cos(a) * 0.62, 0, vz + Math.sin(a) * 0.62, 0.07, 0.6, 0.07, { yaw: -a }); }
     b.physics.cylinder(vx, 0.65, vz, 0.84, 1.3);
-    b.box(steel, vx, 1.21, vz, 1.7, 0.05, 0.1); b.box(steel, vx, 1.26, vz, 0.24, 0.4, 0.24);
-    b.mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.5, 12), steel, vx, 1.0, vz);
+    b.box(steel, vx, 1.21, vz, 1.7, 0.05, 0.1);
     this.liquid = this.syrup();
     const top = new THREE.Mesh(new THREE.CircleGeometry(0.77, 64, 0, Math.PI * 2).rotateX(-Math.PI / 2), this.liquid);
     top.position.set(vx, 1.02, vz);
+    this.surface = top;
     this.scene.add(top);
     this.sign(b, label(['VAT 1', 'IT IS JUST SUGAR'], '#e9e9e4', '#a3262a'), vx, 0.92, vz + 0.815, 0, 0.42, 0.21);
 
-    b.prop('chemistry_set', { x: 7.2, y: 0.9, z: -8.35, scale: 1 }, { shadow: true });
-    b.prop('pot_enamel_01', { x: 8.5, y: 0.9, z: -8.3, yaw: 0.6, scale: 1.7 }); b.prop('pot_enamel_01', { x: 6.2, y: 0.9, z: -8.35, yaw: -0.4, scale: 1.5 });
-    b.prop('clipboard', { x: 8.95, y: 0.905, z: -3.62, yaw: 0.5 });
-    b.prop('rubber_duck_toy', { x: 8.95, y: 0.9, z: -8.2, yaw: -0.5, scale: 0.7 });
-    b.prop('industrial_storage_cart', { x: 10.7, z: -7.0, yaw: Math.PI / 2, solid: true, scale: 0.9 });
-    b.prop('industrial_pastic_container', { x: 10.7, y: 0.02, z: -0.4, yaw: 0.2, solid: true }, { parts: ['industrial_pastic_container', 'industrial_pastic_container_lid_a'] });
+    this.piping(b, steel);
+
+    // Ingredients. Regret Extract is distilled on site.
+    b.prop('chemistry_set', { x: S.regret.x, y: 0.9, z: -8.35 }, { shadow: true });
+    b.prop('industrial_pastic_container', { x: S.wobble.x, y: 0.9, z: -8.35, yaw: Math.PI / 2 + 0.08, scale: 0.85 }, { parts: ['industrial_pastic_container'], shadow: false });
+    const powder = new THREE.MeshStandardMaterial({ color: 0xe9e4f2, roughness: 1 });
+    b.mesh(new THREE.BoxGeometry(0.46, 0.02, 0.3), powder, S.wobble.x, 1.17, -8.35, 0.08, false);
+    b.prop('clipboard', { x: 9.0, y: 0.905, z: -3.62, yaw: 0.5 });
+    b.prop('rubber_duck_toy', { x: 9.2, y: 0.9, z: -8.1, yaw: -0.5, scale: 0.7 });
+    for (let i = 0; i < 9; i++) b.prop('cement_bag', { x: 10.78 + (i % 3 === 2 ? 0.05 : -0.04), y: 0.18 * Math.floor(i / 2), z: -6.68 + (i % 2) * 0.52 + (i === 8 ? 0.26 : 0), yaw: Math.PI / 2 + ((i * 7) % 5 - 2) * 0.03 }, { shadow: i > 5 });
+    b.physics.box(S.sugar.x, 0.4, S.sugar.z, 0.72, 0.8, 1.05);
+    b.prop('industrial_pastic_container', { x: S.bin.x, y: 0.02, z: S.bin.z, yaw: 0.2, scale: 1.25, solid: true }, { parts: ['industrial_pastic_container'] });
     b.prop('propane_tank', { x: 2.55, z: -8.4, solid: true }); b.prop('propane_tank', { x: 2.95, z: -8.55, yaw: 1, solid: true });
 
     // Barrels of Blue No. 7.
@@ -257,8 +267,62 @@ export class Warehouse {
       b.prop('barrel_03', { x, z, yaw, solid: true });
       this.decal(b, tag, x, 0.5, z, 0.325, 0.42, 0.3, Math.PI / 2);
     }
+    const name = (lines: string[], bg: string, fg: string, x: number, y: number, z: number, w = 0.62, h = 0.24, yaw = 0) => this.sign(b, label(lines, bg, fg, 512, Math.round((512 * h) / w)), x, y, z, yaw, w, h);
+    name(['SUGAR', 'mostly'], '#e9e2cf', '#22201a', 11.97, 1.4, S.sugar.z, 0.8, 0.36, -Math.PI / 2);
+    name(['WOBBLE POWDER'], '#5b3f8c', '#f2f4f8', S.wobble.x, 1.62, -8.97); name(['REGRET EXTRACT'], '#a3262a', '#f2f4f8', S.regret.x, 1.62, -8.97);
+    name(['MOULDS'], '#e9e9e4', '#17181a', S.mould.x, 1.62, -8.97, 0.5); name(['COOLING', 'KEEP THE FANS ON'], '#1d5c3b', '#f2f4f8', 10.05, 2.15, -8.97, 0.8, 0.32);
+    name(['MISTAKES'], '#17181a', '#f2c230', 11.97, 1.15, S.bin.z, 0.6, 0.24, -Math.PI / 2);
+    name(['250 g', 'A BAG'], '#e9e9e4', '#a3262a', 7.3, 0.72, -3.395, 0.36, 0.2);
+    this.rack(b, tray); this.changing(b);
     this.sign(b, label(['RESPIRATORS ON', 'IT IS FOR THE FLAVOR'], '#d9a514', '#17181a', 640, 256), 11.97, 2.0, -3.4, -Math.PI / 2, 1.3, 0.52);
-    this.sign(b, poster(['WASH', 'YOUR', 'HANDS'], 'and forget what you saw', '#2c5f73'), 11.97, 1.75, -6.0, -Math.PI / 2, 0.75, 1.05);
+    this.sign(b, poster(['WASH', 'YOUR', 'HANDS'], 'and forget what you saw', '#2c5f73'), 11.97, 1.75, -7.75, -Math.PI / 2, 0.75, 1.05);
+  }
+
+  /** Gas line and valve, the tap with its spout, and the rail the tray slides on. */
+  private piping(b: Builder, steel: THREE.Material) {
+    const S = STATIONS, gas = new THREE.MeshStandardMaterial({ color: 0xb98a12, roughness: 0.45, metalness: 0.5 }), dark = new THREE.MeshStandardMaterial({ color: 0x5a656b, roughness: 0.55, metalness: 0.5 });
+    const pipe = (mat: THREE.Material, r: number, from: number[], to: number[]) => {
+      const a = new THREE.Vector3(...from), c = new THREE.Vector3(...to), m = b.mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(c), 12), mat, 0, 0, 0);
+      m.position.copy(a).add(c).multiplyScalar(0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), c.sub(a).normalize());
+    };
+    const v = POSTS.valve.at, x = 2.16;
+    pipe(gas, 0.022, [2.55, 0.62, -8.4], [x, 0.62, -8.4]); pipe(gas, 0.022, [x, 0.62, -8.42], [x, 0.62, v.z]); pipe(gas, 0.022, [x, 0.62, v.z], [x, 1.75, v.z]);
+    pipe(gas, 0.022, [x, 0.12, v.z + 0.12], [x, 1.0, v.z + 0.12]); pipe(gas, 0.022, [x, 0.12, v.z + 0.12], [3.7, 0.12, v.z - 1.5]); pipe(gas, 0.022, [3.7, 0.12, v.z - 1.5], [S.vat.x, 0.12, S.vat.z]);
+    b.box(dark, x - 0.06, 0.95, v.z, 0.03, 1.0, 0.62); b.mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.2, 14).rotateZ(Math.PI / 2), gas, x + 0.08, v.y, v.z);
+    b.mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.05, 32).rotateZ(Math.PI / 2), dark, x + 0.02, 1.68, v.z);
+    b.mesh(new THREE.TorusGeometry(0.3, 0.025, 8, 28).rotateX(Math.PI / 2), dark, S.vat.x, 0.2, S.vat.z);                    // burner ring
+    b.physics.box(x + 0.02, 1, v.z, 0.16, 2, 0.6);
+    // Tap and spout.
+    const sp = S.spout, tap = POSTS.tap.at;
+    pipe(steel, 0.045, [S.vat.x + 0.7, 0.98, sp.z], [sp.x, 0.98, sp.z]); pipe(steel, 0.045, [sp.x, 1.02, sp.z], [sp.x, 0.86, sp.z]);
+    b.mesh(new THREE.SphereGeometry(0.075, 16, 12), steel, S.vat.x + 0.92, 0.98, sp.z);
+    b.box(steel, tap.x - 0.12, 1.06, tap.z - 0.14, 0.06, 0.1, 0.06, { yaw: 0.8 });
+    // Rail for the tray.
+    for (const dx of [-0.2, 0.2]) b.box(steel, sp.x + dx, 0.56, sp.z, 0.03, 0.035, 1.5);
+    for (const dz of [-0.7, 0.7]) { b.box(steel, sp.x, 0.53, sp.z + dz, 0.46, 0.03, 0.04); for (const dx of [-0.2, 0.2]) b.box(steel, sp.x + dx, 0, sp.z + dz, 0.035, 0.56, 0.035); }
+    b.physics.box(sp.x, 0.3, sp.z, 0.46, 0.6, 1.5);
+  }
+  private rack(b: Builder, metal: THREE.Material) {
+    const S = STATIONS.rack, x = S[0].x, z = -8.5;
+    for (const dx of [-0.47, 0.47]) for (const dz of [-0.28, 0.28]) b.box(metal, x + dx, 0, z + dz, 0.035, 1.95, 0.035);
+    for (const s of S) { for (const dx of [-0.42, 0.42]) b.box(metal, x + dx, s.y - 0.1, z, 0.07, 0.02, 0.56); b.box(metal, x, s.y - 0.1, z - 0.27, 0.9, 0.02, 0.03); }
+    b.box(metal, x, 1.93, z, 0.98, 0.02, 0.6);
+    b.physics.box(x, 1, z, 0.98, 2, 0.6);
+  }
+  /** Where you suit up, on the outside of the clean-room wall. */
+  private changing(b: Builder) {
+    const s = STATIONS.suit, wall = ROOM.x0 - 0.06, board = new THREE.MeshStandardMaterial({ color: 0xdfe3e4, roughness: 0.6 }), blue = new THREE.MeshStandardMaterial({ color: 0x2f7fd0, roughness: 0.7 });
+    b.box(board, wall, 0.95, s.z, 0.04, 0.95, 1.15);
+    for (const [dz, y] of [[-0.3, 1.3], [0.02, 1.3], [-0.3, 1.02], [0.02, 1.02]]) {
+      b.box(blue, wall - 0.075, y, s.z + dz, 0.11, 0.2, 0.28);
+      this.sign(b, this.gloveTex ??= label(['GLOVES', 'one size'], '#2f7fd0', '#ffffff', 256, 180), wall - 0.132, y + 0.1, s.z + dz, -Math.PI / 2, 0.24, 0.16);
+    }
+    const hook = new THREE.MeshStandardMaterial({ color: 0x111417, roughness: 0.6 }), rubber = new THREE.MeshStandardMaterial({ color: 0xf2b10a, roughness: 0.5 });
+    // A spare suit on a hanger.
+    const cut = new THREE.Shape([[-0.055, 0.86], [-0.13, 0.82], [-0.25, 0.42], [-0.19, 0.39], [-0.125, 0.62], [-0.13, 0.05], [-0.15, -0.02], [-0.02, -0.02], [0, 0.3], [0.02, -0.02], [0.15, -0.02], [0.13, 0.05], [0.125, 0.62], [0.19, 0.39], [0.25, 0.42], [0.13, 0.82], [0.055, 0.86], [0, 0.8]].map(([x, y]) => new THREE.Vector2(x, y)));
+    const suit = new THREE.ExtrudeGeometry(cut, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.018, bevelSegments: 3 });
+    b.mesh(suit, rubber, wall - 0.05, 0.98, s.z + 0.36, -Math.PI / 2); b.box(hook, wall - 0.075, 1.86, s.z + 0.36, 0.012, 0.012, 0.24); b.box(hook, wall - 0.06, 1.86, s.z + 0.36, 0.07, 0.06, 0.012);
+    this.sign(b, label(['SUIT UP', 'CLEAN GLOVES BEFORE CANDY'], '#d9a514', '#17181a', 640, 200), wall, 2.25, s.z, -Math.PI / 2, 0.9, 0.28);
   }
 
   private storage(b: Builder) {
@@ -426,7 +490,7 @@ export class Warehouse {
     spot(6.5, Y - 0.1, 4.8, COLD, 45, 1.1, false);
     this.extraLights.push(this.flicker.light, this.clock.light);
     // Warm lamps: over the packing table and the desk.
-    for (const [x, z, y, p, sh] of [[7.3, -3.9, 3.05, 26, true], [-10, 7.9, 3.0, 24, false]] as const) {
+    for (const [x, z, y, p, sh] of [[7.3, -3.9, 3.05, 5, true], [-10, 7.9, 3.0, 24, false]] as const) {
       const l = spot(x, y - 0.55, z, WARM, p, 0.92, sh, 7);
       l.shadow.radius = 2;
       const shade = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.24, 28, 1, true), new THREE.MeshStandardMaterial({ color: 0x23423a, roughness: 0.35, metalness: 0.4, side: THREE.DoubleSide }));
@@ -442,7 +506,7 @@ export class Warehouse {
     s.add(moon, moon.target);
     this.extraLights.push(moon);
     // The syrup lights its corner blue. Perfectly normal.
-    const blue = new THREE.PointLight(0x1e6bff, 2.2, 4.5, 2); blue.position.set(this.vatSpot.x + 0.5, 1.75, this.vatSpot.z + 0.45); s.add(blue);
+    const blue = this.glowBlue = new THREE.PointLight(0x1e6bff, 2.2, 4.5, 2); blue.position.set(this.vatSpot.x + 0.5, 1.75, this.vatSpot.z + 0.45); s.add(blue);
   }
 
   private coneMaterial(color: number, strength: number) {
@@ -503,7 +567,7 @@ export class Warehouse {
     const a = w / r;
     b.mesh(new THREE.CylinderGeometry(r, r, h, 12, 1, true, -a / 2, a), new THREE.MeshStandardMaterial({ map, roughness: 0.6 }), x, y, z, facing, false);
   }
-  private stripeTex?: THREE.Texture;
+  private stripeTex?: THREE.Texture; private gloveTex?: THREE.Texture;
   private stripes(b: Builder, x: number, z: number, w: number, d: number) {
     this.stripeTex ??= hazardStripes();
     const g = new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), uv = g.attributes.uv as THREE.BufferAttribute;
@@ -540,7 +604,15 @@ export class Warehouse {
     fog.color.setRGB(0.012 + foul * 0.05, 0.017 + foul * 0.075, 0.024 + foul * 0.12);
     this.hazeUniforms.uTime.value = t;
     this.hazeUniforms.uHaze.value = 0.34 + foul * 1.1;
-    this.liquidTime.value = t;
+
+    const v = this.shown, f = 1 - Math.exp(-3 * dt), top = this.surface;
+    for (const k of ['level', 'blue', 'heat', 'burnt'] as const) v[k] += (this.vat[k] - v[k]) * f;
+    this.liquidTime.value += dt * (0.12 + v.heat * 2.1);                         // it simmers, then it boils
+    top.visible = v.level > 0.02; top.position.y = 0.6 + v.level * 0.44;
+    top.scale.setScalar(Math.min(1, 0.72 + Math.max(0, top.position.y - 0.6) * 2.8));
+    this.liquid.color.setRGB(0.42 - v.blue * 0.41 + v.burnt * 0.05, 0.42 - v.blue * 0.4, 0.44 + v.blue * 0.14 - v.burnt * 0.4);
+    this.liquid.emissive.setRGB(0.002, 0.016, 0.67).multiplyScalar(v.blue * (1 - v.burnt * 0.9)); this.liquid.roughness = 0.22 + v.burnt * 0.5;
+    this.glowBlue.intensity = 2.2 * v.blue * (0.35 + v.level * 0.65);
 
     // One tube on its way out.
     const n = Math.sin(t * 1.7) + Math.sin(t * 4.3 + 1) + Math.sin(t * 0.61);
@@ -555,7 +627,10 @@ export class Warehouse {
 
     for (const c of this.curtains) c.update(dt, people);
 
-    for (let i = 0; i < this.steam.count; i++) {
+    const wet = Math.min(1.25, Math.max(0, v.heat - 0.15) * 1.7), smoke = Math.min(1, v.burnt * 2 * v.heat);
+    this.steam.visible = wet > 0.02;
+    const cloud = this.steam.material as THREE.MeshBasicMaterial; cloud.opacity = 0.17 * wet + 0.14 * smoke; cloud.color.setRGB(0.4 - smoke * 0.32, 0.56 - smoke * 0.48, 0.85 - smoke * 0.77);
+    if (this.steam.visible) for (let i = 0; i < this.steam.count; i++) {
       const life = (t * 0.16 + i / this.steam.count) % 1, a = i * 2.4, up = 1.1 + life * 1.9, o = this.dummy;
       const drift = foul * 1.4 * life, r = 0.42 * (1 - life * (0.6 - foul * 0.6));
       o.position.set(this.vatSpot.x + Math.cos(a + t * 0.2) * r + drift * Math.sin(a), up, this.vatSpot.z + Math.sin(a + t * 0.2) * r + drift * Math.cos(a));

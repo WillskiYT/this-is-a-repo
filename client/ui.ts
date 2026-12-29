@@ -1,3 +1,5 @@
+import { LINE } from '../shared/config';
+import type { Task } from '../shared/line';
 import { cleanCode, type JoinError, type PeerInfo } from '../shared/protocol';
 import { TownMap, type MapMarkers } from './map';
 import { onSettings, setGraphics, setPreset, setSetting, settings, type Graphics, type Quality } from './settings';
@@ -27,6 +29,7 @@ export const PUBLIC = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(publicPa
 
 export type Screen = 'loading' | 'clockin' | 'paused' | 'playing';
 export interface Job { address: string; done: number; need: number; total: number }
+export interface Meter { title: string; value?: number; from?: number; to?: number; lanes?: number[]; lane?: number; text?: string }
 type Panel = 'shift' | 'settings' | 'controls';
 
 const LEVELS: [Quality | 'auto', string, string][] = [
@@ -58,7 +61,7 @@ export class Ui {
   private solo = false;
   private leaveTimer = 0;
   private chart: TownMap | null = null;
-  private seen = { hint: '', drive: '', job: '', fps: '' };
+  private seen = { hint: '', drive: '', job: '', fps: '', todo: '', meter: '' };
 
   constructor() {
     const name = $<HTMLInputElement>('name'), code = $<HTMLInputElement>('code');
@@ -342,6 +345,27 @@ export class Ui {
     write(el.querySelector('em')!, total);
     write($('count'), `${j.done} of ${j.need} boxes dropped off. ${total}.`);
     if (last && last !== 'null') { el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+  }
+  /** What the production line needs from you, most urgent first. */
+  todo(list: Task[]) {
+    const key = list.map((t) => t.level + t.text).join('|');
+    if (key === this.seen.todo) return;
+    this.seen.todo = key;
+    show($('todo'), list.length > 0);
+    $('todo').replaceChildren(...list.map((t) => make('li', t.text, { className: ['', 'soon', 'now'][t.level] })));
+  }
+  /** The one reading that matters at the post you are working: a bar with a green zone, or three lanes. */
+  meter(m: Meter | null) {
+    const el = $('meter'), pct = (v: number) => `${Math.round(Math.min(1, Math.max(0, v)) * 1000) / 10}%`, key = m ? JSON.stringify(m) : '';
+    if (key === this.seen.meter) return;
+    this.seen.meter = key;
+    show(el, !!m);
+    if (!m) return;
+    write(el.querySelector('b')!, m.title); write(el.querySelector('span')!, m.text ?? '');
+    const bar = el.querySelector('.bar') as HTMLElement, lanes = el.querySelector('.lanes') as HTMLElement;
+    show(bar, m.value !== undefined); show(lanes, !!m.lanes);
+    if (m.value !== undefined) { bar.style.setProperty('--p', pct(m.value)); bar.style.setProperty('--a', pct(m.from ?? 0)); bar.style.setProperty('--w', pct((m.to ?? 0) - (m.from ?? 0))); }
+    m.lanes?.forEach((v, i) => { const l = lanes.children[i] as HTMLElement; l.style.setProperty('--f', pct(v)); l.classList.toggle('here', i === m.lane); l.classList.toggle('ok', v >= LINE.pour.full); });
   }
   drive(d: { kmh: number; reverse: boolean; lights: boolean; seat: 0 | 1 } | null) {
     const v = d ? Math.round(Math.abs(d.kmh)) : 0, key = d ? `${v}|${d.reverse}|${d.lights}|${d.seat}` : '';

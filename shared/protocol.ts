@@ -1,4 +1,5 @@
 import { BOXES, WORLD } from './config';
+import { ACTS, type Act, type Line, type Note } from './line';
 
 export const FLAG = { crouch: 1, air: 2, maskOff: 4,
   /** Standing in the back of the van: the position is in van space. */
@@ -51,12 +52,16 @@ export type ClientMsg =
   | { t: 'emote'; e: Emote }
   | { t: 'mark'; p: [number, number, number] }
   | { t: 'fans'; on: boolean }
+  /** Use something on the production line. The server looks it up in its own list of offers. */
+  | { t: 'do'; act: Act; n: number }
+  /** What our hands do at a post: position, button, and one number that depends on the post. */
+  | { t: 'work'; x: number; y: number; on: boolean; v: number }
   | { t: 'echo'; c: number }
   | { t: 'leave' };
 
 export type JoinError = 'not_found' | 'full' | 'busy' | 'bad_request';
 export type ServerMsg =
-  | { t: 'joined'; code: string; slot: number; token: string; peers: PeerInfo[]; world: WorldState; last: PackedState | null; sim: SimFrame }
+  | { t: 'joined'; code: string; slot: number; token: string; peers: PeerInfo[]; world: WorldState; last: PackedState | null; sim: SimFrame; line: Line }
   | { t: 'error'; error: JoinError }
   | { t: 'peers'; peers: PeerInfo[] }
   | { t: 's'; slot: number; s: PackedState }
@@ -68,7 +73,10 @@ export type ServerMsg =
   /** For the host: put these boxes here, and the van back home or on its wheels. */
   | { t: 'put'; boxes: Placement[]; van?: 'flip' | 'home' }
   | { t: 'horn'; slot: number; on: boolean }
-  | { t: 'delivered'; to: number; finished: boolean }
+  /** `q`: quality of the box, 0 to 100. */
+  | { t: 'delivered'; to: number; finished: boolean; q: number }
+  | { t: 'line'; line: Line }
+  | { t: 'note'; k: Note; slot: number; v?: number }
   | { t: 'replaced' };
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -125,6 +133,8 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       return Array.isArray(p) && p.length === 3 && p.every(num) && inWorld(p[0], p[1], p[2])
         ? { t: 'mark', p: p as [number, number, number] } : null;
     }
+    case 'do': return ACTS.includes(m.act as Act) && num(m.n) ? { t: 'do', act: m.act as Act, n: m.n } : null;
+    case 'work': return [m.x, m.y, m.v].every((v) => num(v) && Math.abs(v) < 100) && typeof m.on === 'boolean' ? { t: 'work', x: m.x as number, y: m.y as number, on: m.on, v: m.v as number } : null;
     case 'fans': return typeof m.on === 'boolean' ? { t: 'fans', on: m.on } : null;
     case 'echo': return num(m.c) ? { t: 'echo', c: m.c } : null;
     case 'leave': return { t: 'leave' };
