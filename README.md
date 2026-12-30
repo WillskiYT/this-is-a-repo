@@ -104,6 +104,8 @@ The driver's computer runs the van and box physics; everyone else follows it, an
 
 After `node tools/fetch-assets.mjs`, run `node tools/slim-town-props.mjs` to thin out the street furniture again.
 
+The customers' recorded voices are in `public/assets/voices`. Change what someone says in `shared/people.ts` and that line needs a new recording: `npx tsx tools/record-voices.ts` lists what is missing, and the top of that file says how to record it.
+
 `npm test` checks types and rules. `npx tsx tests/full-night.ts solo` (or `duo`) plays a whole ten-minute night at human speed and prints what it earned, for balancing. `npm run build` then `npm run test:game` plays the game, van, production line and customers included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). `npm run pages` then `npm run test:pages` checks the copy without a server; `PAGES=1` in front of the other game tests runs them on it too. To feel lag yourself, start the server with `LAG_MS=50`.
 
 ## Stages

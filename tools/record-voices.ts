@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { PEOPLE, type Person } from '../shared/people';
 import { spoken, voiceId } from '../shared/voices';
 
-const OUT = 'public/assets/voices', PAUSE = '[long pause]';
+const OUT = 'public/assets/voices', PAUSE = '[long pause]', LOUDNESS = -18;
 /** Made with the model eleven_v4. The words in brackets are stage directions; they are not read out. */
 const TAKES: Record<Person, { voice: string; name: string; lines: string }> = {
   gary: { voice: 'mSOmKHC6GZcZbSTGlqHO', name: 'Mister Gruff', lines: `
@@ -182,10 +182,11 @@ function cut(p: Person, take: string, ids: string[], at?: number[]) {
   if (cuts.length !== lines.length - 1) throw new Error(`${lines.length} lines need ${lines.length - 1} cuts, not ${cuts.length}`);
   mkdirSync(join(OUT, p), { recursive: true });
   // No silence at either end, everyone equally loud, one channel.
-  const quiet = 'silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.03';
+  const quiet = 'silenceremove=start_periods=1:start_threshold=-60dB:start_silence=0.03';
   lines.forEach((l, i) => {
-    const to = i < cuts.length ? `:end=${cuts[i]}` : '';
-    ffmpeg('-v', 'error', '-y', '-i', take, '-af', `atrim=start=${cuts[i - 1] ?? 0}${to},asetpts=PTS-STARTPTS,${quiet},areverse,${quiet},areverse,loudnorm=I=-18:TP=-2:LRA=9`, '-ac', '1', '-ar', '44100', '-b:a', '64k', '-map_metadata', '-1', file(l.id));
+    const to = i < cuts.length ? `:end=${cuts[i]}` : '', clip = `atrim=start=${cuts[i - 1] ?? 0}${to},asetpts=PTS-STARTPTS,${quiet},areverse,${quiet},areverse`;
+    const loud = [...ffmpeg('-i', take, '-af', `${clip},apad=pad_dur=1,ebur128`, '-f', 'null', '-').matchAll(/I:\s+(-?[\d.]+) LUFS/g)].at(-1), gain = LOUDNESS - Number(loud![1]);
+    ffmpeg('-v', 'error', '-y', '-i', take, '-af', `${clip},volume=${gain}dB,alimiter=limit=0.8:attack=2:release=60:level=disabled:latency=1`, '-ac', '1', '-ar', '44100', '-b:a', '64k', '-map_metadata', '-1', file(l.id));
     console.log(`${l.id}  ${l.read}`);
   });
 }
