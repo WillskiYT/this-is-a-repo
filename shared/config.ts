@@ -10,6 +10,8 @@ export const NET = {
   heartbeatMs: 3000,
   /** No reply for this long means the connection is dead. */
   timeoutMs: 9000,
+  /** The same between two browsers. Longer, because the other page may only be stuck drawing; a closed tab says goodbye, and the browser reports a cut line. */
+  directTimeoutMs: 20000,
   /** An abandoned room is kept this long so both players can come back. */
   emptyRoomTtlMs: 30 * 60_000,
   maxRooms: 50,

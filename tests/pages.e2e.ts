@@ -27,7 +27,7 @@ void play('Pages', async ({ browser, open, check, url }) => {
   // --- dropping out and coming back ---
   await b.evaluate('__game.net.drop()');
   check('a dropped friend comes back by themselves', (await until(b, `__game.net.status === 'reconnecting'`)) && (await until(b, `__game.net.status === 'online'`, 20000)) && (await until(a, '!__game.world.paused')));
-  const spot = await at(b); await b.close(); check('closing their tab pauses the night', await until(a, '__game.world.paused', 20000));
+  const spot = await at(b); await b.close(); check('closing their tab pauses the night', await until(a, '__game.world.paused', 6000));
   const b2 = await open('B2', cb, link); await free(b2); await click(b2, '#join');
   check('and the same link puts them back in their spot', (await until(b2, '__game.inGame')) && Math.hypot((await at(b2)).x - spot.x, (await at(b2)).z - spot.z) < 0.3 && (await b2.evaluate('__game.line.clean[1]')));
   await a.evaluate('__game.net.drop()'); check('the host cannot lose their own night', await until(a, `__game.net.status === 'online' && !__game.world.paused`));

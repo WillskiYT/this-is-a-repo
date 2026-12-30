@@ -6,7 +6,7 @@ import { Peer, type DataConnection } from 'peerjs';
 import { Rooms, type Room } from '../server/rooms';
 import { Session } from '../server/session';
 import { NET } from '../shared/config';
-import type { JoinError, ServerMsg } from '../shared/protocol';
+import type { ClientMsg, JoinError, ServerMsg } from '../shared/protocol';
 import type { Pipe } from './net';
 
 const name = (code: string) => `blue-bear-candy-co-${code}`;
@@ -33,7 +33,7 @@ class Home {
       this.rooms.tick(Math.min(1, dt));
       if (++this.beat % 10) return;
       if (dt > 3) for (const g of this.guests.values()) g.heard = now;                    // this tab was frozen: do not blame them
-      for (const [c, g] of this.guests) if (now - g.heard > NET.timeoutMs + 3000) c.close();
+      for (const [c, g] of this.guests) if (now - g.heard > NET.directTimeoutMs) c.close();
       if (!this.room.world.solo && !this.peer) this.share().catch(() => { /* the next beat tries again */ });
     };
     addEventListener('beforeunload', this.warn); addEventListener('pagehide', this.end);
@@ -107,10 +107,13 @@ export function connect(code: string): Pipe {
   const peer = new Peer(options());
   const over = (error?: JoinError) => {
     if (p.readyState === 3) return;
-    clearTimeout(late); p.readyState = 3;
+    clearTimeout(late); removeEventListener('pagehide', bye); p.readyState = 3;
     if (error) p.onmessage?.({ data: JSON.stringify({ t: 'error', error } satisfies ServerMsg) });
     p.onclose?.(); setTimeout(() => peer.destroy(), 200);                                 // lets a last message out
   };
+  /** Closing the tab says so, or the host would wait for us as if we were only stuck. */
+  const bye = () => { if (p.readyState === 1) p.send(JSON.stringify({ t: 'leave' } satisfies ClientMsg)); over(); };
+  addEventListener('pagehide', bye);
   const late = setTimeout(() => over(), PATIENCE);
   peer.on('error', (e) => { if (e.type === 'peer-unavailable') over('not_found'); else if (p.readyState === 0) over(); });
   peer.on('open', () => {

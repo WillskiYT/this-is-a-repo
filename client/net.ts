@@ -1,3 +1,4 @@
+import { NET } from '../shared/config';
 import type { ClientMsg, JoinError, PlayerState, ServerMsg, SimFrame } from '../shared/protocol';
 import { pack } from '../shared/protocol';
 
@@ -46,7 +47,7 @@ export class Net {
       ticked = now;
       if (this.status !== 'online') return;
       this.send({ t: 'echo', c: performance.now() });
-      if (performance.now() - this.heard > 9000) this.ws?.close();     // the line is dead but nobody told us
+      if (performance.now() - this.heard > (DIRECT ? NET.directTimeoutMs : NET.timeoutMs)) this.ws?.close();     // the line is dead but nobody told us
     }, 1500);
     addEventListener('online', () => { if (this.status === 'reconnecting') { clearTimeout(this.retry); void this.open(); } });
   }
