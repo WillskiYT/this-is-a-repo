@@ -1,14 +1,22 @@
 /** Test players for the production line: they walk up to things, read the same hints a person sees, and use the real keys. */
-import { BOXES, LINE, POSTS, STATIONS } from '../shared/config';
+import { BOXES, LINE, PHONE, POSTS, STATIONS } from '../shared/config';
 import { type Ingredient, type Line } from '../shared/line';
+import type { Night, Order } from '../shared/night';
 import { until, wait } from './browser';
 
 type P = { x: number; y: number; z: number };
 export const line = (p: any): Promise<Line> => p.evaluate('__game.line');
+export const night = (p: any): Promise<Night> => p.evaluate('__game.night');
 const EYE = 1.66;
+/** Seconds of walking per metre. Zero jumps straight there. */
+export const gait = { pace: 0 };
 
 /** Stands `from` and looks right at `to`. */
-export const face = (p: any, from: { x: number; z: number }, to: P) => p.evaluate((v: number[]) => {
+export const face = async (p: any, from: { x: number; z: number }, to: P) => {
+  if (gait.pace) { const at = await p.evaluate('({ ...__game.body.pos })'); await wait(Math.hypot(at.x - from.x, at.z - from.z) * gait.pace * 1000 + 250); }
+  await stand(p, from, to);
+};
+const stand = (p: any, from: { x: number; z: number }, to: P) => p.evaluate((v: number[]) => {
   const g = (window as any).__game; g.body.place(v[0], 0.02, v[1]); g.me.prev.copy(g.body.pos); g.me.aboard = false; g.me.yaw = v[2]; g.me.pitch = v[3];
 }, [from.x, from.z, Math.atan2(-(to.x - from.x), -(to.z - from.z)), Math.atan2(to.y - EYE, Math.hypot(to.x - from.x, to.z - from.z))]);
 
@@ -37,6 +45,7 @@ export const fetch = async (p: any, slot: number, i: Ingredient) => {
 export async function pour(p: any, slot: number, i: Ingredient, to: number) {
   await face(p, { x: 4.2, z: -5.3 }, STATIONS.vat);
   if (!(await until(p, `document.querySelector('#prompt').textContent.includes('Pour in')`, 6000))) throw new Error('No hint to pour');
+  await wait(170);                                                                     // the server has to hear where we stand
   await p.evaluate(([k, n, me]: [string, number, number]) => new Promise<void>((done) => {
     const g = (window as any).__game, t0 = performance.now(); g.trigger(true);
     const look = setInterval(() => { if (g.inVat(k) >= n - 0.03 || g.line.hands[me] !== k || performance.now() - t0 > 8000) { clearInterval(look); g.trigger(false); done(); } }, 4);
@@ -109,3 +118,43 @@ export const autopilot = (p: any) => p.evaluate(({ full, grams, vials }: { full:
 export const handsOff = (p: any) => p.evaluate('clearInterval(__pilot)');
 /** Drawing without a graphics card freezes for a second at a time, too long for careful work. */
 export const blind = (p: any) => p.evaluate('window.__draw ??= __game.view.render, __game.view.render = () => {}, 0');
+
+// ---- phone and doors ----
+/** Waits for the phone, answers it and takes the order (or turns it down). */
+export async function answer(p: any, slot: number, take = true, patience = 60000): Promise<Order | null> {
+  await face(p, { x: -9.65, z: 6.9 }, PHONE);                         // it only rings where someone can hear it
+  if (!(await until(p, '__game.night.call && __game.night.call.by < 0', patience))) throw new Error(`The phone stays silent: ${JSON.stringify(await night(p))}`);
+  await press(p, { x: -9.65, z: 6.9 }, PHONE, 'Answer the phone', `__game.night.call?.by === ${slot}`);
+  const ids = (await night(p)).orders.map((o) => o.id); await wait(450);
+  await p.keyboard.press(take ? 'KeyE' : 'KeyG');
+  if (!(await until(p, `__game.night.call === null`, 5000))) throw new Error('Still on the phone');
+  return (await night(p)).orders.find((o) => !ids.includes(o.id)) ?? null;
+}
+/** Stands on the pavement in front of an address, looking at the door. */
+export const toDoor = async (p: any, at: number) => { await p.evaluate((id: number) => {
+  const g = (window as any).__game, f = g.town.frontDoors.get(id); g.body.place(f.x + Math.sin(f.yaw) * 2.1, 0.17, f.z + Math.cos(f.yaw) * 2.1); g.me.prev.copy(g.body.pos); g.me.aboard = false; g.me.yaw = f.yaw; g.me.pitch = -0.05;
+}, at); await wait(400); };
+/** Sets boxes down on a doormat. `host` is whoever runs the physics. */
+export const toMat = (host: any, at: number, ids: number[]) => host.evaluate(([id, boxes]: [number, number[]]) => {
+  const g = (window as any).__game, f = g.town.frontDoors.get(id), s = Math.sin(f.yaw), c = Math.cos(f.yaw);
+  g.sim.put(boxes.map((b, i) => [b, f.x + s * 1.1 + c * (i - (boxes.length - 1) / 2) * 0.75, 0.45, f.z + c * 1.1 - s * (i - (boxes.length - 1) / 2) * 0.75, 0, Math.sin(f.yaw / 2), 0]));
+}, [at, ids]);
+export async function knock(p: any, slot: number) {
+  if (!(await until(p, `/^Knock/.test(__game.use ?? '')`, 6000))) throw new Error(`No door to knock on: ${await p.evaluate('__game.use')}`);
+  await wait(200); await p.keyboard.press('KeyE');
+  const ok = await until(p, `__game.night.deal?.by === ${slot}`, 5000);
+  await wait(700);
+  return ok;
+}
+/** Clicks when the needle is `off` from the middle of the zone (0 is perfect, 1 zone is well outside). */
+export const ask = (p: any, off = 0) => p.evaluate((o: number) => new Promise<boolean>((done) => {
+  const g = (window as any).__game, bar = document.querySelector<HTMLElement>('.price .bar')!, t0 = performance.now(), was = JSON.stringify([g.night.deal?.zone, g.night.deal?.round]);
+  const look = setInterval(() => {
+    const z = g.night.deal?.zone, v = parseFloat(bar.style.getPropertyValue('--p')) / 100;
+    if (!z || performance.now() - t0 > 6000) { clearInterval(look); done(false); return; }
+    const w = z[1] - z[0], mid = (z[0] + z[1]) / 2, off = Math.abs(v - mid) / w;
+    if (o === 0 ? off > 0.12 : off < o) return;
+    clearInterval(look); g.trigger(true); g.trigger(false);
+    const wait = setInterval(() => { if (JSON.stringify([g.night.deal?.zone, g.night.deal?.round]) !== was || performance.now() - t0 > 9000) { clearInterval(wait); done(true); } }, 20);
+  }, 3);
+}), off);

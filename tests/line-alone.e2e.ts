@@ -51,7 +51,10 @@ void play('Line, alone', async ({ browser, open, check }) => {
   await post(s, 0, 'valve', 'Work the gas');
   let kicks = 0;
   for (let i = 0; i < 400 && (await line(s)).phase !== 'pour'; i++) {
-    if ((await line(s)).clamp === 'jam') { kicks++; await leave(s, 0); await press(s, { x: 4.2, z: -5.3 }, STATIONS.motor, 'Kick the motor', `__game.line.clamp === 'on'`); await post(s, 0, 'valve', 'Work the gas'); }
+    if ((await line(s)).clamp === 'jam') { kicks++; await leave(s, 0); 
+      // It can jam in the very moment the batch is done. Then there is nothing left to kick.
+      await press(s, { x: 4.2, z: -5.3 }, STATIONS.motor, 'Kick the motor', `__game.line.clamp === 'on'`).catch(async (e) => { const l = await line(s); if (l.phase !== 'pour') throw new Error(`${e.message} ${JSON.stringify({ phase: l.phase, clamp: l.clamp, heat: l.heat, progress: l.progress, posts: l.posts, hands: l.hands })}`); console.log('     (jammed as it finished)'); });
+      if ((await line(s)).phase !== 'pour' || (await line(s)).gas > 0) await post(s, 0, 'valve', 'Work the gas'); }
     await wait(150);
   }
   const l = await line(s); check('cooked alone, kicking the motor when it jams', l.phase === 'pour' && l.burnt < 0.3, { kicks, burnt: +l.burnt.toFixed(2) });

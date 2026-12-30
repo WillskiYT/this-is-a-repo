@@ -86,11 +86,8 @@ void play('Van', async ({ browser, open, check, url }) => {
   check('if the driver drops out, the other computer takes over', (await until(a, '__game.sim.host && __game.world.seats[0] === -1')));
   check('and the driver comes back on foot next to the van', (await until(b, `__game.net.status === 'online' && __game.seat === -1`)) && gap(await at(b), await vanAt(b)) < 4.2);
 
-  // --- a delivery ---
-  const job = await g(a, '__game.world.job'); await until(a, '!__game.world.paused');
-  await a.evaluate((box: number) => { const q = (window as any).__game, t = q.town.targetSpot; q.sim.put([[box, t.x, t.y + 0.5, t.z, 0, -0.1, 0]]); }, id);
-  check('a box at the door counts, for both', (await until(a, `__game.world.job.total === ${job.total + 1}`)) && (await until(b, `__game.world.job.total === ${job.total + 1}`)));
-  check('and it comes home empty', await until(b, `Math.hypot(__game.sim.boxAt(${id}).x + 2.2, __game.sim.boxAt(${id}).z) < 4 && __game.line.packs[${id}].n === 0`));
+  // --- home again ---
+  await until(a, '!__game.world.paused');
   await g(a, `__game.net.send({ t: 'van', do: 'home' })`);
   check('the van can be sent home', (await until(a, 'Math.abs(__game.sim.now.pos.x + 8.35) < 0.3')) && (await until(b, 'Math.abs(__game.sim.now.pos.x + 8.35) < 0.3')));
   await a.screenshot({ path: `${OUT}/van.png`, timeout: 20000 }).catch(() => {});

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { DOOR } from '../../shared/config';
-import type { WorldState } from '../../shared/protocol';
+import { DOOR, NIGHT } from '../../shared/config';
 import {
   ADDRESSES, buildings, CURB, EW_ROADS, front, GAS, houseNumber, HUT, lamps, LIMITS, NS_ROADS, OUT, PARK, parked, ROAD_W, SHOPS, TOWN, trees, WALK_W, type Building, type Side,
 } from '../../shared/town';
@@ -33,7 +32,7 @@ const pick = <T>(a: readonly T[]) => a[Math.floor(rnd() * a.length)];
 /** Everything outside the roller door. Built once; only a few numbers change while playing. */
 export class Town {
   readonly scene = new THREE.Scene();
-  /** Doormat of the current delivery. */
+  /** Doormat of the nearest open order. */
   readonly targetSpot = new THREE.Vector3();
   /** Up to three moving things that should throw a shadow under the lamps (van first). Fill in every frame. */
   readonly casters: Caster[] = [];
@@ -44,10 +43,15 @@ export class Town {
   private contacts: Occluder[] = [];
   private pool: THREE.PointLight[] = [];
   private porch!: THREE.InstancedMesh; private porchOf: number[] = [];
-  private beam!: THREE.Mesh; private ring!: THREE.Mesh;
+  private beams: THREE.Mesh[] = []; private rings: THREE.Mesh[] = [];
+  /** The front door at each address: middle of the doorstep against the wall, and which of the painted doors it is. */
+  readonly frontDoors = new Map<number, { x: number; z: number; yaw: number; kind: number }>();
+  readonly doorArt = doorSheet();
+  /** Light falling out of an open front door. */
+  readonly doorLight: Source = { x: 0, y: 1.9, z: 0, color: new THREE.Color(1, 0.72, 0.42), power: 0, radius: 6 };
   private sky!: THREE.Mesh;
   private clutter = new THREE.Group();
-  private target = -1; private t = 0; private lookT = 0;
+  private target = -1; private targets = ''; private t = 0; private lookT = 0;
   private reflect: { p: THREE.Vector4; c: THREE.Color; seen: number }[] = [];
   private refs: THREE.Vector4[]; private refColors: THREE.Color[];
 
@@ -78,7 +82,7 @@ export class Town {
     this.assemble();
     props();
     this.atmosphere();
-    this.scene.traverse((o) => { if (o !== this.sky && o !== this.ring && o !== this.beam && !(o as THREE.Light).isLight) { o.updateMatrix(); o.matrixAutoUpdate = false; } });
+    this.scene.traverse((o) => { if (o !== this.sky && !this.rings.includes(o as THREE.Mesh) && !this.beams.includes(o as THREE.Mesh) && !(o as THREE.Light).isLight) { o.updateMatrix(); o.matrixAutoUpdate = false; } });
   }
 
   // ---- surfaces ----
@@ -105,7 +109,7 @@ export class Town {
     this.scene.add(this.clutter);
     const flat = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 };
     this.add(this.signs, this.light.patch(new THREE.MeshStandardMaterial({ map: this.sheet.texture(), roughness: 0.5, ...flat }), { glow: true }));
-    this.add(this.doors, this.light.patch(new THREE.MeshStandardMaterial({ map: doorSheet(), roughness: 0.45, ...flat })));
+    this.add(this.doors, this.light.patch(new THREE.MeshStandardMaterial({ map: this.doorArt, roughness: 0.45, ...flat })));
     this.add(this.shopGlass, shopMaterial(this.light.uniforms));
     // Upstairs windows.
     const glass = this.light.patch(new THREE.MeshStandardMaterial({ map: paneSheet(), roughness: 0.12, envMapIntensity: 2.2, ...flat }), { panes: PANES }), wood = this.light.patch(new THREE.MeshStandardMaterial({ roughness: 0.6 }));
@@ -231,7 +235,8 @@ export class Town {
     this.signs.attrs = { aGlow: [0.12], aId: [a ? a.id : -1] };
     this.signs.wall(f, c - 0.24, 2.4, c + 0.24, 2.7, 0.06, this.sheet.number(String(houseNumber(b))));
     if (!a) return;
-    const [mx, mz] = front(b, 0.62);
+    const [mx, mz] = front(b, 0.62), step = f.at(c, 0, 0);
+    this.frontDoors.set(a.id, { x: step[0], z: step[2], yaw: f.yaw, kind });
     this.signs.attrs = { aGlow: [0.02], aId: [-1] };
     const mat = this.sheet.add('mat', 150, 90, (g, w, h) => { g.fillStyle = '#4a3a26'; g.fillRect(-4, -4, w + 8, h + 8); for (let i = 0; i < 700; i++) { g.fillStyle = `rgba(${rnd() < 0.5 ? '20,14,8' : '140,110,70'},.35)`; g.fillRect(rnd() * w, rnd() * h, 2, 5); } g.strokeStyle = '#1c150c'; g.lineWidth = 5; g.strokeRect(8, 8, w - 16, h - 16); g.fillStyle = '#1c150c'; g.font = '700 26px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.fillText('OH. YOU.', w / 2, h / 2 + 9); });
     const [nx, nz] = OUT[b.face], rx = nz, rz = -nx, y = CURB + 0.022, hw = 0.5, hd = 0.3, at = (u: number, o: number): [number, number, number] => [mx + rx * u + nx * o, y, mz + rz * u + nz * o];
@@ -543,14 +548,15 @@ export class Town {
 
     // Where the customer lives.
     const glow = new THREE.Color(0x4f8dff);
-    this.beam = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.5, 9, 28, 1, true).translate(0, 4.5, 0), new THREE.ShaderMaterial({
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.5, 9, 28, 1, true).translate(0, 4.5, 0), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uC: { value: glow }, uT: this.light.uniforms.uTime },
       vertexShader: 'varying vec3 vN, vV; varying float vY; void main(){ vec4 w = modelMatrix * vec4(position, 1.); vN = mat3(modelMatrix) * normal; vV = cameraPosition - w.xyz; vY = uv.y; gl_Position = projectionMatrix * viewMatrix * w; }',
-      fragmentShader: 'uniform vec3 uC; uniform float uT; varying vec3 vN, vV; varying float vY; void main(){ float e = pow(abs(dot(normalize(vN.xz), normalize(vV.xz))), 1.6); gl_FragColor = vec4(uC * e * pow(1. - vY, 1.7) * (.13 + .03 * sin(uT * 2.4)), 1.); }',
+      fragmentShader: 'uniform vec3 uC; uniform float uT; varying vec3 vN, vV; varying float vY; void main(){ float e = pow(abs(dot(normalize(vN.xz), normalize(vV.xz))), 1.6); gl_FragColor = vec4(uC * e * smoothstep(3., 9., length(vV.xz)) * pow(1. - vY, 1.7) * (.13 + .03 * sin(uT * 2.4)), 1.); }',
     }));
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 0.95, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: glow.clone().multiplyScalar(1.6), transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }));
-    this.beam.renderOrder = 6; this.ring.renderOrder = 4;
-    s.add(this.beam, this.ring);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 0.95, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: glow.clone().multiplyScalar(1.6), transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }));
+    beam.renderOrder = 6; ring.renderOrder = 4;
+    for (let i = 0; i < NIGHT.phone.open.duo; i++) { this.beams.push(beam.clone()); this.rings.push(ring.clone()); }
+    s.add(...this.beams, ...this.rings);
     for (let i = 0; i < REFLECTIONS; i++) this.reflect.push({ p: new THREE.Vector4(), c: new THREE.Color(0), seen: 0 });
   }
 
@@ -560,31 +566,42 @@ export class Town {
     this.clutter.visible = g.detail > 0;
   }
 
-  private setTarget(id: number) {
-    const a = ADDRESSES[id];
-    if (!a || id === this.target) return;
+  /** Marks the doors of the open orders. The nearest one also gets a real lamp. */
+  private setTargets(ids: number[], eye: THREE.Vector3) {
+    const key = ids.join(), spot = (id: number) => front(buildings[ADDRESSES[id].building], 0.62);
+    if (key !== this.targets) {
+      this.targets = key;
+      this.beams.forEach((b, i) => {
+        const id = ids[i]; b.visible = this.rings[i].visible = id !== undefined;
+        if (id !== undefined) { const [x, z] = spot(id); b.position.set(x, CURB, z); this.rings[i].position.set(x, CURB + 0.03, z); }
+      });
+      this.porchOf.forEach((o, i) => this.porch.setColorAt(i, ids.includes(o) ? new THREE.Color(5, 3.3, 1.7) : new THREE.Color(0x0b0d10)));
+      this.porch.instanceColor!.needsUpdate = true;
+      this.target = -2;
+    }
+    const far = (id: number) => Math.hypot(ADDRESSES[id].x - eye.x, ADDRESSES[id].z - eye.z), id = ids.length ? ids.reduce((a, b) => (far(b) < far(a) ? b : a)) : -1;
+    if (id === this.target) return;
     this.target = id;
-    const b = buildings[a.building], [x, z] = front(b, 0.62);
-    this.targetSpot.set(x, CURB, z);
-    this.beam.position.set(x, CURB, z); this.ring.position.set(x, CURB + 0.03, z);
+    const p = (this.light.uniforms.uExtraP.value as THREE.Vector4[])[1], c = (this.light.uniforms.uExtraC.value as THREE.Vector4[])[1];
     this.light.uniforms.uTarget.value = id;
-    const lamp = this.porchSpots[this.porchOf.indexOf(id)], [nx, nz] = OUT[a.face], p = (this.light.uniforms.uExtraP.value as THREE.Vector4[])[1], c = (this.light.uniforms.uExtraC.value as THREE.Vector4[])[1];
+    if (id < 0) { c.set(0, 0, 0, 0); return; }
+    const lamp = this.porchSpots[this.porchOf.indexOf(id)], [nx, nz] = OUT[ADDRESSES[id].face], [x, z] = spot(id);
+    this.targetSpot.set(x, CURB, z);
     p.set(lamp.x + nx * 0.45, lamp.y! + 0.32, lamp.z + nz * 0.45, 0); c.set(6.5, 4.2, 2.1, 1);
-    this.porchOf.forEach((o, i) => this.porch.setColorAt(i, o === id ? new THREE.Color(5, 3.3, 1.7) : new THREE.Color(0x0b0d10)));
-    this.porch.instanceColor!.needsUpdate = true;
   }
 
-  update(dt: number, world: WorldState, view: { eye: THREE.Vector3; door: number }) {
+  update(dt: number, targets: number[], view: { eye: THREE.Vector3; door: number }) {
     const u = this.light.uniforms, eye = view.eye; this.t += dt; u.uTime.value = this.t % 1000;
-    this.setTarget(world.job.to);
+    this.setTargets(targets, eye);
     this.sky.position.copy(eye);
-    this.ring.scale.setScalar(1 + 0.06 * Math.sin(this.t * 2.4));
+    this.rings.forEach((r) => r.scale.setScalar(1 + 0.06 * Math.sin(this.t * 2.4)));
     (u.uExtraP.value as THREE.Vector4[])[0].set(YARD_X + 0.1, 0.4 + view.door * 1.6, 0, 0); (u.uExtraC.value as THREE.Vector4[])[0].set(13 * view.door, 14.5 * view.door, 16 * view.door, view.door > 0.01 ? 1 : 0);
     const cp = u.uCastP.value as THREE.Vector4[], cs = u.uCastS.value as THREE.Vector4[];
     for (let i = 0; i < CASTERS; i++) { const c = this.casters[i]; if (c) { cp[i].set(c.x, c.y, c.z, c.yaw); cs[i].set(c.hx, c.hy, c.hz, 1); } else cs[i].w = 0; }
 
     // Real lights for the few things that move: the three nearest lamps, faded so that swaps never show.
     const near = this.sources.map((s) => ({ s, d: Math.hypot(s.x - eye.x, s.z - eye.z) / Math.sqrt(s.power / 60) })).sort((a, b) => a.d - b.d), limit = near[this.pool.length].d;
+    if (this.doorLight.power > 0 && Math.hypot(this.doorLight.x - eye.x, this.doorLight.z - eye.z) < 24) near.unshift({ s: this.doorLight, d: 0 });
     this.pool.forEach((l, i) => { const { s, d } = near[i]; l.position.set(s.x, s.y, s.z); l.color.copy(s.color); l.intensity = s.power * 0.9 * Math.min(1, (limit - d) / 5); });
 
     // Lamps that shine back from the wet road: the nearest ones not hidden behind a building.

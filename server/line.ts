@@ -1,6 +1,6 @@
 import { LINE } from '../shared/config';
 import {
-  bagScore, bagWeight, batchQuality, canPour, emptyTray, enough, filled, idle, INGREDIENTS, newCard, newLine, newRecipe, none, packed, POST_NAMES, poured, steady, swirling, trayAt, trayQuality, vialAt,
+  bagScore, bagWeight, batchQuality, canPour, emptyTray, enough, filled, grace, idle, INGREDIENTS, newCard, newLine, newRecipe, none, packed, POST_NAMES, poured, steady, swirling, trayAt, trayQuality, vialAt,
   type Ingredient, type Line, type Note, type Offer, type Post, type Spot, type Work,
 } from '../shared/line';
 
@@ -66,7 +66,7 @@ export class ProductionLine {
       case 'place': {
         const t = l.trays[hand as number];
         if (o.n === 4) {
-          t.q = trayQuality(t) * (1 - this.dirty(slot, masked)); t.cool = 1; t.age = 0;
+          t.q = trayQuality(t, grace(this.line)) * (1 - this.dirty(slot, masked)); t.cool = 1; t.age = 0;
           t.bags = Math.max(1, Math.round((filled(t) / LINE.pour.lanes) * LINE.bag.perBox));
         }
         t.at = SPOTS[o.n]; l.hands[slot] = null;
@@ -258,7 +258,7 @@ export class ProductionLine {
       if (r.cool < 1) {
         r.cool += (dt / cool.seconds) * (racked ? (fans ? 1 : cool.fansOff) : cool.elsewhere);
         if (r.cool >= 1) { r.cool = 1; this.note('ready', -1); }
-      } else if (racked) { const old = r.age; r.age += dt; if (old < cool.graceSeconds && r.age >= cool.graceSeconds) this.note('hard', -1); }
+      } else if (racked) { const old = r.age; r.age += dt; if (old < grace(l) && r.age >= grace(l)) this.note('hard', -1); }
     }
     return smoke;
   }

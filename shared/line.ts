@@ -89,7 +89,9 @@ export const gush = (i: Ingredient, seconds: number) => { const { lumps, beat } 
 export const canPour = (l: Line, slot: number) => typeof l.hands[slot] === 'string' && mixing(l) && scoops(l.have) < LINE.recipe.max && l.left[slot] > 0;
 export const batchQuality = (l: Line) => 100 * Math.max(0, 1 - mistakes(l) * LINE.recipe.wrong) * (1 - l.burnt) * (1 - l.dirt);
 /** What a tray is worth when it is bagged now. */
-export const trayQuality = (t: Tray) => Math.max(0, t.q - (1 - t.cool) * LINE.cool.sticky - Math.min(LINE.cool.hardMost, Math.max(0, t.age - LINE.cool.graceSeconds) * LINE.cool.hardPerSecond));
+/** Seconds a set tray keeps on the rack. */
+export const grace = (l: { alone: boolean }) => (l.alone ? LINE.cool.graceAlone : LINE.cool.graceSeconds);
+export const trayQuality = (t: Tray, keeps: number) => Math.max(0, t.q - (1 - t.cool) * LINE.cool.sticky - Math.min(LINE.cool.hardMost, Math.max(0, t.age - keeps) * LINE.cool.hardPerSecond));
 export const GRADES = ['A', 'B', 'C', 'D', 'F'] as const;
 export const grade = (q: number) => GRADES[q >= 86 ? 0 : q >= 70 ? 1 : q >= 50 ? 2 : q >= 30 ? 3 : 4];
 export const packed = (p: { n: number }) => p.n >= LINE.bag.perBox;
@@ -199,7 +201,7 @@ export function tasks(l: Line, slot: number, box: boolean, atScale: number, fans
   else if (l.phase === 'cook' && l.heat > 0.4 && l.stir < LINE.cook.lazy) say('Nobody is stirring. It will burn', 2);
   if (l.phase === 'pour' && l.gas > 0) say('Cooked. Shut the gas', 2);
   const racked = l.trays.filter((t) => t.at.startsWith('rack')), table = l.trays[trayAt(l, 'table')];
-  if (racked.some((t) => t.age > LINE.cool.graceSeconds * 0.6)) say(racked.some((t) => t.age > LINE.cool.graceSeconds) ? 'A tray is going hard on the rack' : 'A tray has been ready for a while', racked.some((t) => t.age > LINE.cool.graceSeconds) ? 2 : 1);
+  if (racked.some((t) => t.age > grace(l) * 0.6)) say(racked.some((t) => t.age > grace(l)) ? 'A tray is going hard on the rack' : 'A tray has been ready for a while', racked.some((t) => t.age > grace(l)) ? 2 : 1);
   if (racked.some((t) => t.cool < 1) && !fans) say('Fans off. Nothing cools', 2);
   if (!l.clean[slot]) say('Suit up: clean gloves by the breaker', 1);
   if (typeof hand === 'number' && filled(l.trays[hand]) >= 0.3) say(l.trays[hand].cool < 1 ? (freeRack(l).length ? 'Slide the tray into the rack' : 'The rack is full. Bag a tray first') : 'Set the tray on the packing table');

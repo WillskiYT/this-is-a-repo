@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOXES, DOOR, LINE, POSTS, STATIONS } from '../shared/config';
-import { ACTS, bagScore, bagWeight, batchQuality, boxGrade, canPour, enough, grade, gush, INGREDIENTS, isFull, missing, mistakes, newCard, newRecipe, offers, packed, POST_NAMES, poured, scoops, swirling, tasks, trayAt, vialX, type Act, type Ingredient, type Note, type Post } from '../shared/line';
+import { ACTS, bagScore, bagWeight, batchQuality, boxGrade, canPour, enough, grade, grace, gush, INGREDIENTS, isFull, missing, mistakes, newCard, newRecipe, offers, packed, POST_NAMES, poured, scoops, swirling, tasks, trayAt, trayQuality, vialX, type Act, type Ingredient, type Note, type Post } from '../shared/line';
 import { FLAG, pack, parseClientMsg, SIM_VAN, type ServerMsg } from '../shared/protocol';
 import { startFrame } from '../shared/start';
 import { Room } from '../server/rooms';
@@ -146,10 +146,17 @@ describe('what goes wrong', () => {
     t.run(LINE.clamp.jamSeconds[1] + 1, () => t.gas(0)); expect(t.l.clamp).toBe('jam'); expect(t.can(0)[0].act).toBe('post');
     t.post(0, null); t.run(1); expect(t.l.stir).toBeLessThan(0.1); expect(t.act(0, 'clamp')).toBe(true); t.run(1); expect(t.l.stir).toBeGreaterThan(0.5);
   });
+  it('may finish cooking just after the motor jams, and then needs no kick', () => {
+    const t = shift(1); t.act(0, 'suit'); t.mix(0); t.act(0, 'clamp', 1); t.post(0, 'valve');
+    t.run(LINE.clamp.jamSeconds[1] + 1, () => t.gas(0)); expect(t.l.clamp).toBe('jam'); t.post(0, null);
+    Object.assign(t.l, { progress: 0.9999, stir: 0.6, heat: (LINE.heat.low + LINE.heat.high) / 2 }); t.run(0.3);
+    expect(t.l.phase).toBe('pour'); expect(t.l.clamp).toBe('off'); expect(t.can(0).some((o) => /Kick/.test(o.text))).toBe(false);
+  });
   it('cools slowly without fans, and goes hard when forgotten', () => {
     const make = () => { const t = shift(1); Object.assign(t.l.trays[0], { at: 'rack0', lanes: [1, 1, 1], q: 90 }); return t; };
     const a = make(), b = make(); b.r.world.fans = false; a.run(10); b.run(10); expect(a.l.trays[0].cool).toBeCloseTo(0.5, 1); expect(b.l.trays[0].cool).toBeLessThan(0.2);
-    a.run(80); expect(a.notes('hard').length).toBe(1); a.act(0, 'suit'); a.act(0, 'lift', 1); a.act(0, 'place', 4); expect(a.l.trays[0].q).toBeLessThan(55);
+    a.run(80); expect(a.notes('hard').length).toBe(0); expect(trayQuality(a.l.trays[0], grace({ alone: false }))).toBeLessThan(trayQuality(a.l.trays[0], grace({ alone: true })));
+    a.run(60); expect(a.notes('hard').length).toBe(1); a.act(0, 'suit'); a.act(0, 'lift', 1); a.act(0, 'place', 4); expect(a.l.trays[0].q).toBeLessThan(55);
   });
   it('spills when a lane is overfilled', () => {
     const t = shift(1); Object.assign(t.l, { phase: 'pour', volume: 9.9, progress: 1 }); t.act(0, 'mould'); t.act(0, 'place', 0); t.post(0, 'tap');
@@ -252,7 +259,7 @@ describe('the rest of the building', () => {
     expect(startFrame().length).toBe(t.r.sim.length);
   });
   it('sends a line that is small and quiet when nothing happens', () => {
-    const t = shift(1); t.run(2); const n = t.got[0].length; t.run(10); expect(t.got[0].length).toBe(n);
+    const t = shift(1); t.run(2); const seen = () => t.got[0].filter((m) => m.t !== 'night').length, n = seen(); t.run(10); expect(seen()).toBe(n);
     expect(JSON.stringify(t.r.making.view()).length).toBeLessThan(1500);
   });
   it('has a place to stand at every post, within reach of what you hold', () => {

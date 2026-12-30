@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { LINE, POSTS, STATIONS } from '../shared/config';
-import { amount, bagWeight, filled, INGREDIENTS, mixing, NAMES, scoops, trayAt, type Ingredient, type Line, type Post } from '../shared/line';
+import { amount, bagWeight, filled, grace, INGREDIENTS, mixing, NAMES, scoops, trayAt, type Ingredient, type Line, type Post } from '../shared/line';
 import type { Assets } from './assets';
 import { damp } from './avatar';
 import { Bagging } from './bagging';
@@ -93,7 +93,7 @@ export class LineView {
     for (const set of this.items) for (const i of INGREDIENTS) { const o = set[i].root; o.traverse((x) => { x.castShadow = true; }); o.visible = false; s.add(o); }
     for (const x of this.streams) s.add(x.root);
     for (const i of INGREDIENTS) { const o = this.myItems[i].root; o.visible = false; this.mine.add(o); }
-    this.myTray.position.set(0, -0.3, -0.74); this.myTray.rotation.x = 0.3; this.mine.add(this.myTray);
+    this.myTray.position.set(0, -0.3, -0.74); this.myTray.rotation.x = 0.3; this.myTray.visible = false; this.mine.add(this.myTray);
     this.mine.traverse((o) => { o.layers.set(HANDS); o.castShadow = false; });
 
     // Vat: paddle and motor.
@@ -247,7 +247,7 @@ export class LineView {
       if (!tr.at.startsWith('hand')) q.setFromAxisAngle(up, yaw);
       m.compose(p, q, one); this.frames.setMatrixAt(i, show ? m : hide); this.rubbers.setMatrixAt(i, show ? m : hide);
       if (tr.at === 'table' && show) { bared = i; atTable = m.clone(); }
-      const stale = Math.min(1, Math.max(0, tr.age - LINE.cool.graceSeconds) / 30), soft = 1 - tr.cool;
+      const stale = Math.min(1, Math.max(0, tr.age - grace(l)) / 30), soft = 1 - tr.cool;
       c.setRGB(1 + stale * 9, 1 + stale * 2.4 + soft * 1.2, 1 + stale * 0.2);
       // Most trays lie still. Only the ones that moved or changed are worked out again.
       const key = `${show}|${i === own1}|${tr.at === 'table'}|${tr.lanes}|${tr.cool}|${stale}|${[p.x, p.y, p.z, q.y].map((n) => n.toFixed(4))}`;
@@ -278,7 +278,7 @@ export class LineView {
     this.myTray.visible = own1 >= 0;
     this.lamps.forEach((lamp, i) => {
       const r = l.trays[trayAt(l, `rack${i}` as 'rack0')], blink = Math.sin(t * 11) > 0 ? 1 : 0.15;
-      if (!r || filled(r) < 0.3) lamp.color.setRGB(0.05, 0.05, 0.05); else if (r.cool < 1) lamp.color.setRGB(2.2, 1.1, 0.1); else if (r.age > LINE.cool.graceSeconds) lamp.color.setRGB(3 * blink, 0.1, 0.05); else lamp.color.setRGB(0.1, 2.4, 0.4);
+      if (!r || filled(r) < 0.3) lamp.color.setRGB(0.05, 0.05, 0.05); else if (r.cool < 1) lamp.color.setRGB(2.2, 1.1, 0.1); else if (r.age > grace(l)) lamp.color.setRGB(3 * blink, 0.1, 0.05); else lamp.color.setRGB(0.1, 2.4, 0.4);
     });
     // Things people carry, and pour.
     this.noise.powder = 0; this.noise.slosh = 0; const surface = this.house.vatTop;

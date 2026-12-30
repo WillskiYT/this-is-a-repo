@@ -8,6 +8,8 @@ export const GROUP = {
   van: (IS.van << 16) | 0xffff,
   box: (IS.box << 16) | 0xffff,
   player: (IS.player << 16) | 0xffff,
+  /** Somebody else's feet. Pushes boxes, stops players, blocks no views. */
+  person: (IS.player << 16) | 0xffff,
   /** What wheels roll on. */
   ground: (0xffff << 16) | IS.world,
   /** What stops a person who is being pushed by the van. */
@@ -31,6 +33,12 @@ export class Physics {
   }
   cylinder(x: number, y: number, z: number, r: number, h: number) {
     this.world.createCollider(RAPIER.ColliderDesc.cylinder(h / 2, r).setTranslation(x, y, z).setCollisionGroups(GROUP.world));
+  }
+  /** Someone who walks where they want and pushes boxes out of the way. */
+  walker(r: number, h: number) {
+    const b = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -30, 0));
+    this.world.createCollider(RAPIER.ColliderDesc.capsule(h / 2 - r, r).setTranslation(0, h / 2, 0).setCollisionGroups(GROUP.person).setFriction(0.2), b);
+    return b;
   }
   /** Advances everything that moves by one fixed step (1/60 s). */
   step() { this.world.step(); }

@@ -1,7 +1,7 @@
 import { ADDRESSES, addressOf, buildings, EW_ROADS, GAS, HUT, LIMITS, NS_ROADS, PARK, ROAD_W, TOWN, trees, WALK_W } from '../shared/town';
 
 export interface MapSpot { x: number; z: number; yaw: number }
-export interface MapMarkers { van: MapSpot; me: MapSpot; friend: MapSpot | null; target: { x: number; z: number; label: string } }
+export interface MapMarkers { van: MapSpot; me: MapSpot; friend: MapSpot | null; targets: { x: number; z: number; label: string }[] }
 
 const K = 7.6, PAD = 34, FOOT = 92;                 // canvas pixels per metre, margin, title strip
 const W = Math.round((LIMITS.x1 - LIMITS.x0) * K) + PAD * 2, H = Math.round((LIMITS.z1 - LIMITS.z0) * K) + PAD * 2 + FOOT;
@@ -21,13 +21,13 @@ export class TownMap {
   draw(m: MapMarkers) {
     const g = this.g;
     g.clearRect(0, 0, W, H);
-    this.cross(m.target);
+    m.targets.forEach((t) => this.cross(t));
     this.van(m.van);
     if (m.friend) this.person(m.friend, '#b8860b', '#f2b10a');
     this.person(m.me, '#0f3488', '#2f6bff');
   }
   /** A shaky pen cross with a ring, and the address written next to it. */
-  private cross(t: MapMarkers['target']) {
+  private cross(t: MapMarkers['targets'][number]) {
     const g = this.g, x = X(t.x), y = Y(t.z);
     g.strokeStyle = PEN; g.lineCap = 'round'; g.lineWidth = 8;
     g.beginPath(); g.moveTo(x - 17, y - 15); g.quadraticCurveTo(x + 2, y - 2, x + 16, y + 18); g.moveTo(x + 18, y - 17); g.quadraticCurveTo(x + 1, y + 2, x - 15, y + 16); g.stroke();

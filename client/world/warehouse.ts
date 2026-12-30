@@ -600,7 +600,7 @@ export class Warehouse {
   }
 
   // ---- every frame ----
-  update(dt: number, w: WorldState, people: Pusher[], camera: THREE.Camera) {
+  update(dt: number, w: WorldState, minutes: number, people: Pusher[], camera: THREE.Camera) {
     const t = (this.t += dt);
     this.spin += Math.sign((w.fans ? 1 : 0) - this.spin) * Math.min(Math.abs((w.fans ? 1 : 0) - this.spin), dt * (w.fans ? 0.5 : 0.28));
     this.air += (w.air - this.air) * (1 - Math.exp(-2 * dt));
@@ -628,8 +628,8 @@ export class Warehouse {
     this.flicker.light.intensity = this.flicker.base * k;
     this.flicker.tube.color.setHex(COLD).multiplyScalar(2.6 * k);
 
-    const colon = Math.floor(t * 2) % 2 === 0, key = `${Math.floor(w.minutes)}${colon}`;
-    if (key !== this.clockKey) { this.clockKey = key; drawClock(this.clock.ctx, w.minutes, colon); this.clock.tex.needsUpdate = true; }
+    const colon = Math.floor(t * 2) % 2 === 0, key = `${Math.floor(minutes)}${colon}`;
+    if (key !== this.clockKey) { this.clockKey = key; drawClock(this.clock.ctx, minutes, colon); this.clock.tex.needsUpdate = true; }
     const cf = 0.86 + 0.14 * Math.sin(t * 47) * Math.sin(t * 13) - (Math.sin(t * 2.3) * Math.sin(t * 0.77) > 0.93 ? 0.6 : 0);
     this.clock.mat.color.setScalar(1.7 * cf); this.clock.light.intensity = 1.4 * cf;
 

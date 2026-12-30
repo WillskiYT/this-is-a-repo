@@ -1,4 +1,7 @@
-import { LINE } from '../shared/config';
+import { LINE, NIGHT } from '../shared/config';
+import { clock, LETTERS, type Call, type Deal, type Night } from '../shared/night';
+import { REGULARS } from '../shared/people';
+import { ADDRESSES } from '../shared/town';
 import type { Task } from '../shared/line';
 import { cleanCode, type JoinError, type PeerInfo } from '../shared/protocol';
 import { DIRECT } from './net';
@@ -29,10 +32,11 @@ const ERRORS: Record<JoinError | 'unreachable' | 'replaced', string> = {
 const publicParam = new URLSearchParams(location.search).get('public') ?? '';
 export const PUBLIC = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(publicParam) ? publicParam : null;
 
-export type Screen = 'loading' | 'clockin' | 'paused' | 'playing';
-export interface Job { address: string; done: number; need: number; total: number }
+export type Screen = 'loading' | 'clockin' | 'paused' | 'playing' | 'over';
+const wants = (o: { boxes: number; grade: number }) => `${o.boxes} ${o.boxes > 1 ? 'boxes' : 'box'}, ${o.grade ? `${LETTERS[o.grade]}${o.grade < 4 ? ' or better' : ' only'}` : 'any grade'}`;
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 export interface Meter { title: string; value?: number; from?: number; to?: number; lanes?: number[]; lane?: number; text?: string }
-type Panel = 'shift' | 'settings' | 'controls';
+type Panel = 'shift' | 'settings' | 'controls' | 'results';
 
 const LEVELS: [Quality | 'auto', string, string][] = [
   ['auto', 'Auto', 'Medium, or low if the game gets slow'], ['low', 'Low', 'Fastest, softer picture'],
@@ -56,6 +60,7 @@ export class Ui {
   onLeave = () => {};
   onInvite = () => {};
   onVanHome = () => {};
+  onAgain = () => {};
   private noticeTimer = 0;
   private current: Screen = 'loading';
   private panel: Panel | null = null;
@@ -63,7 +68,7 @@ export class Ui {
   private solo = false;
   private leaveTimer = 0;
   private chart: TownMap | null = null;
-  private seen = { hint: '', drive: '', job: '', fps: '', todo: '', meter: '' };
+  private seen = { hint: '', drive: '', job: '', orders: '', call: '', deal: '', fps: '', todo: '', meter: '' };
 
   constructor() {
     if (DIRECT) write($('invitebox').querySelector('.note')!, 'Your friend opens the link, or picks Join a friend and types the code. The night runs in this tab, so keep it open.');
@@ -96,6 +101,7 @@ export class Ui {
       }
       this.disarm(); this.onLeave();
     };
+    $('again').onclick = () => this.onAgain(); $('quit').onclick = () => this.onLeave();
     $('vanhome').onclick = () => { this.onVanHome(); this.say($('vanhome'), 'It is in the bay'); };
     $('invite').onclick = () => {
       if (this.solo) this.onInvite(); else void this.copy();
@@ -203,7 +209,7 @@ export class Ui {
     const was = this.panel;
     this.panel = p;
     show($('panel'), !!p);
-    for (const n of ['shift', 'settings', 'controls'] as const) show($(`p-${n}`), n === p);
+    for (const n of ['shift', 'settings', 'controls', 'results'] as const) show($(`p-${n}`), n === p);
     $('desk').dataset.panel = p ?? '';
     for (const b of $$('[data-panel]', $('card'))) b.setAttribute('aria-expanded', String(b.dataset.panel === p));
     if (!p || p === was) return;
@@ -231,6 +237,7 @@ export class Ui {
       e.preventDefault();
       if (!$('continue').hidden) { this.resuming(false); return; }
       if (this.current === 'clockin') { const p = this.panel; this.open(null); if (p) $$(`[data-panel=${p}]`, $('clockin'))[0].focus(); return; }
+      if (this.current === 'over') { this.open('results'); $('again').focus(); return; }
       // The same key press that opened the menu must not close it again.
       if (performance.now() - this.pausedAt > 350) this.onResume();
       return;
@@ -280,11 +287,13 @@ export class Ui {
     show($('loading'), s === 'loading');
     show($('clockin'), s === 'clockin');
     show($('paused'), s === 'paused');
+    show($('over'), s === 'over');
     $('desk').dataset.screen = s;
     this.disarm();
     this.resuming(false);
     if (s === 'playing' || s === was) return;
-    this.open(s === 'paused' ? 'shift' : null);
+    this.open(s === 'paused' ? 'shift' : s === 'over' ? 'results' : null);
+    if (s === 'over') $('again').focus({ preventScroll: true });
     if (s === 'clockin') {
       this.busy(false);
       ($<HTMLInputElement>('code').value ? $('join') : $('solo')).focus({ preventScroll: true });
@@ -332,22 +341,74 @@ export class Ui {
   }
   tag(cls: string) { const d = make('div', '', { className: cls }); d.style.display = 'none'; $('tags').append(d); return d; }
 
-  /** Where the next boxes go. Also fills in the pause menu. */
-  job(j: Job | null) {
-    const key = JSON.stringify(j);
+  /** Money, time and open orders. Also fills in the pause menu. */
+  night(n: Night | null) {
+    const orders = n ? [...n.orders].sort((a, b) => a.due - b.due).map((o) => ({ ...o, late: n.minutes > o.due })) : [];
+    const key = n ? JSON.stringify([n.cash, n.target, clock(n.minutes), orders]) : '';
     if (key === this.seen.job) return;
-    const last = this.seen.job;
     this.seen.job = key;
-    const el = $('job');
-    show(el, !!j);
-    show($$('.drop')[0], !!j);
-    if (!j) return;
-    const total = j.total ? `${j.total} delivered tonight` : 'None delivered yet';
-    write(el.querySelector('strong')!, j.address); write($('to'), j.address);
-    el.querySelector('.boxes')!.replaceChildren(...Array.from({ length: j.need }, (_, i) => make('i', '', { className: i < j.done ? 'done' : '' })));
-    write(el.querySelector('em')!, total);
-    write($('count'), `${j.done} of ${j.need} boxes dropped off. ${total}.`);
-    if (last && last !== 'null') { el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+    const el = $('job'), q = <T extends HTMLElement>(s: string) => el.querySelector(s) as T;
+    show(el, !!n);
+    if (!n) return;
+    write(q('.till strong'), `$${n.cash}`); write(q('.till span'), n.cash >= n.target ? 'target made' : `of $${n.target}`); write(q('time'), clock(n.minutes));
+    el.style.setProperty('--p', `${Math.min(100, (n.cash / n.target) * 100)}%`); el.classList.toggle('made', n.cash >= n.target);
+    write($('till'), `$${n.cash} of $${n.target}`);
+    write($('count'), n.phase === 'wait' ? 'The clock starts when you take the first order.' : `It is ${clock(n.minutes)}. The night ends at ${clock(NIGHT.end)}.`);
+    const list = JSON.stringify(orders);
+    if (list === this.seen.orders) return;
+    const more = orders.length > (JSON.parse(this.seen.orders || '[]') as unknown[]).length;
+    this.seen.orders = list;
+    for (const ul of [q('.orders'), $('orders')]) {
+      ul.className = 'orders';
+      ul.replaceChildren(...orders.map((o) => {
+        const li = make('li', '', { className: o.late ? 'late' : '' });
+        li.append(make('b', ADDRESSES[o.at].label), make('time', clock(o.due)), make('span', `${REGULARS[o.who].name}, ${wants(o)}`), make('span', o.late ? 'late' : ''));
+        return li;
+      }));
+    }
+    if (more) { el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); }
+  }
+  private keys(el: Element, list: [string, string][]) { el.replaceChildren(...list.flatMap(([k, t]) => [make('kbd', k), make('span', t)])); }
+  /** You are on the phone. `left` is how long they will wait, from 1 to 0. */
+  call(c: Call | null, left = 1) {
+    const el = $('call'), key = c ? `${c.who}${c.say}${c.due}` : '';
+    if (c) el.style.setProperty('--p', `${left * 100}%`);
+    if (key === this.seen.call) return;
+    this.seen.call = key; show(el, !!c);
+    if (!c) return;
+    write(el.querySelector('b')!, REGULARS[c.who].name); write(el.querySelector('q')!, c.say); write(el.querySelector('strong')!, `${cap(wants(c))}, by ${clock(c.due)}`);
+    this.keys(el.querySelector('.keys')!, [['E', 'Take the order'], ['G', 'Turn it down']]);
+  }
+  /** Someone is at the door. `at` is the needle, or null when your friend does the talking. */
+  deal(d: Deal | null, at: number | null = null) {
+    const el = $('deal'), bar = el.querySelector('.bar') as HTMLElement, pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
+    if (d && at !== null) bar.style.setProperty('--p', pct(at));
+    const key = d ? JSON.stringify(d) + (at === null) : '';
+    if (key === this.seen.deal) return;
+    const was = this.offer;
+    this.seen.deal = key; show(el, !!d); this.offer = d?.offer ?? 0;
+    if (!d) return;
+    write(el.querySelector('b')!, REGULARS[d.who].name); write(el.querySelector('q')!, d.say); write(el.querySelector('strong')!, `$${d.offer}`);
+    el.classList.toggle('angry', d.mood === 'angry');
+    const price = el.querySelector('.price')!; if (was && d.offer > was) { price.classList.remove('up'); void (price as HTMLElement).offsetWidth; price.classList.add('up'); }
+    show(bar, !!d.zone && at !== null);
+    if (d.zone) { const [a, b] = d.zone, w = (b - a) * NIGHT.haggle.perfect; for (const [k, v] of [['--a', a], ['--w', b - a], ['--b', (a + b - w) / 2], ['--v', w]] as const) bar.style.setProperty(k, pct(v)); }
+    const p = el.querySelector('.patience') as HTMLElement; p.style.setProperty('--p', pct(Math.max(0, d.patience))); p.classList.toggle('low', d.patience < 0.35);
+    const keys = el.querySelector('.keys')!;
+    if (at === null) keys.textContent = 'Your friend does the talking'; else this.keys(keys, d.zone ? [['Click', 'Ask for more, in the green'], ['E', `Take $${d.offer}`]] : [['E', `Take $${d.offer}. That is all they have`]]);
+  }
+  private offer = 0;
+  /** The books at six. */
+  results(n: Night) {
+    const won = n.cash >= n.target, off = Math.abs(n.cash - n.target), row = (cls: string, ...cells: string[]) => { const tr = make('tr', '', { className: cls }); tr.append(...cells.map((c) => make('td', c))); return tr; };
+    write($('verdict'), won ? 'You made the target' : `$${off} short`); $('verdict').classList.toggle('lost', !won);
+    const again = $('again'); again.replaceChildren(won ? 'Work another night' : 'Try the night again', make('small', won ? 'Everything starts over at 2:13' : 'Back to 2:13 with an empty till'));
+    write($('r-title'), won ? `$${n.cash}, and nobody asked` : `$${n.cash} of $${n.target}`);
+    write($('r-sum'), won ? (off ? `$${off} more than you owed.` : 'To the dollar.') : 'The landlord also works nights. Take more orders, bring them on time, and ask for more at the door.');
+    $('r-sales').replaceChildren(...n.sales.map((s) => row(s.late ? 'bad' : '', REGULARS[s.who].name, `${s.boxes} ${s.boxes > 1 ? 'boxes' : 'box'}`, `grade ${LETTERS[s.grade]}`, s.late ? 'late' : '', `$${s.paid}`)),
+      ...(n.stood ? [row('bad', 'Never delivered', `${n.stood} ${n.stood > 1 ? 'orders' : 'order'}`, '', '', '$0')] : []), ...(n.missed ? [row('bad', 'Let it ring', `${n.missed} ${n.missed > 1 ? 'calls' : 'call'}`, '', '', '$0')] : []), row('sum', 'Total', '', '', '', `$${n.cash}`));
+    const met = REGULARS.flatMap((r, i) => (n.memories[i] === 'new' ? [] : [[r.name, n.moods[i] > 0 ? r.after.happy : n.moods[i] < 0 ? r.after.angry : r.after.fine]]));
+    $('r-after').replaceChildren(...(met.length ? met : [['Nobody', 'knows you exist. Pick up the phone']]).map(([a, b]) => { const li = make('li'); li.append(make('b', a), ` ${b}.`); return li; }));
   }
   /** What the production line needs from you, most urgent first. */
   todo(list: Task[]) {
@@ -399,7 +460,7 @@ export class Ui {
     this.seen.fps = s; show($('fps'), !!s); write($('fps'), s);
   }
   map(on: boolean, m?: MapMarkers) {
-    show($('map'), on); $('job').style.visibility = on ? 'hidden' : '';      // the address is on the map
+    show($('map'), on); $('left').style.visibility = on ? 'hidden' : '';      // the addresses are on the map
     if (!on || !m) return;
     this.chart ??= new TownMap(...($$<HTMLCanvasElement>('canvas', $('map')) as [HTMLCanvasElement, HTMLCanvasElement]));
     this.chart.draw(m);

@@ -18,7 +18,7 @@
     "server": "tsx server/index.ts",
     "test": "tsc && vitest run",
     "test:pages": "tsx tests/pages.e2e.ts",
-    "test:game": "tsx tests/game.e2e.ts && tsx tests/van.e2e.ts && tsx tests/line.e2e.ts && tsx tests/line-alone.e2e.ts"
+    "test:game": "tsx tests/game.e2e.ts && tsx tests/van.e2e.ts && tsx tests/line.e2e.ts && tsx tests/line-alone.e2e.ts && tsx tests/night.e2e.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

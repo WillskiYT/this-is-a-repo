@@ -120,7 +120,35 @@ export class Sound {
   box(k: number, at: Vec) { this.burst('lowpass', 480, 0.9, 0.2 + k * 0.6, 0.12, at); this.burst('bandpass', 1200, 0.8, 0.12 + k * 0.2, 0.09, at); }
   toss(k: number) { this.burst('bandpass', 700, 0.7, 0.12 + k * 0.2, 0.2); }
   button(at: Vec) { this.tone(660, 520, 0.2, 0.07, 'square', at); this.burst('bandpass', 1800, 3, 0.3, 0.04, at); }
-  delivered(finished: boolean) { (finished ? [523, 659, 784, 1047] : [659, 880]).forEach((f, i) => this.tone(f, f, 0.16, 0.24, 'triangle', undefined, i * 0.1)); }
+  /** The burner: two warbles and a rattle on the desk. */
+  ring(at: Vec) {
+    for (const start of [0, 0.7]) for (let i = 0; i < 8; i++) this.tone(i % 2 ? 1180 : 940, i % 2 ? 1180 : 940, 0.3, 0.07, 'square', at, start + i * 0.062);
+    for (let i = 0; i < 12; i++) setTimeout(() => this.burst('bandpass', 240, 5, 0.5, 0.04, at), i * 100);
+  }
+  hangUp(at?: Vec) { this.burst('bandpass', 1500, 3, 0.4, 0.05, at); this.tone(425, 425, 0.12, 0.18, 'sine', at, 0.1); this.tone(425, 425, 0.12, 0.18, 'sine', at, 0.4); }
+  /** Knuckles on a door, the latch, and the hinge. */
+  knock(at: Vec) { for (const t of [0, 150, 300]) setTimeout(() => { this.burst('lowpass', 330, 2, 0.9, 0.08, at); this.tone(150, 90, 0.4, 0.07, 'triangle', at); }, t); }
+  frontDoor(at: Vec, open: boolean, slam: boolean) {
+    if (open) { this.burst('bandpass', 1300, 4, 0.5, 0.06, at); this.tone(290, 410, 0.05, 0.4, 'sawtooth', at, 0.08); return; }
+    this.burst('lowpass', slam ? 420 : 260, 1, slam ? 1.5 : 0.7, slam ? 0.28 : 0.14, at); this.tone(slam ? 110 : 140, 50, slam ? 1 : 0.4, 0.2, 'triangle', at);
+  }
+  /** Nobody speaks a real language at this hour. `who` sets the pitch. */
+  voice(who: number, seconds: number, at: Vec, level = 1) {
+    const base = [104, 236, 128, 142, 98, 214][who] ?? 130, n = Math.min(26, Math.floor(seconds / 0.13));
+    for (let i = 0; i < n; i++) {
+      if (Math.random() < 0.14) continue;                                    // a breath
+      const f = base * (0.88 + Math.random() * 0.3) * (1 + 0.1 * Math.sin(i * 0.7));
+      this.tone(f, f * (0.86 + Math.random() * 0.26), 0.3 * level, 0.11, 'sawtooth', at, i * 0.13); this.tone(f * 3.1, f * 2.7, 0.07 * level, 0.09, 'triangle', at, i * 0.13);
+    }
+  }
+  /** While haggling: you hit the zone, hit it perfectly, missed, or that was their last word. */
+  haggle(k: 'hit' | 'great' | 'miss' | 'final') {
+    if (k === 'miss') { this.tone(190, 120, 0.22, 0.22, 'square'); return; }
+    (k === 'hit' ? [660, 880] : [660, 880, 1320]).forEach((f, i) => this.tone(f, f, 0.13, 0.12, 'triangle', undefined, i * 0.07));
+  }
+  /** Paper money, counted onto a palm, then the till. */
+  cash() { for (let i = 0; i < 5; i++) setTimeout(() => this.burst('highpass', 2600 + Math.random() * 900, 1, 0.2, 0.05), i * 75); [1318, 1760].forEach((f, i) => this.tone(f, f, 0.16, 0.45, 'triangle', undefined, 0.42 + i * 0.09)); }
+  morning(won: boolean) { (won ? [392, 494, 587, 784] : [392, 370, 330, 247]).forEach((f, i) => this.tone(f, f, 0.18, 0.5, 'triangle', undefined, i * 0.19)); }
   notify(good: boolean) { this.tone(good ? 520 : 420, good ? 780 : 210, 0.16, 0.24, 'triangle'); }
 
   /** The nth bear drops into a bag: the fuller the bag, the higher the note. */

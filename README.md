@@ -2,7 +2,9 @@
 
 A co-op game for one or two players about an absolutely legitimate candy company. Production starts at 2:13 AM.
 
-**Stage 3 of 6 is done:** make the candy, box it, load the van, and leave it at the right doors in town, alone or with a friend online.
+**Stage 4 of 6 is done:** answer the burner phone, make the candy, drive it to six regulars, haggle on the doorstep, and make the target before 6:00, alone or with a friend online.
+
+Play it in the browser: https://willskiyt.github.io/this-is-a-repo/
 
 ## Play
 
@@ -43,17 +45,28 @@ Then `npm run online` to play with a friend, or `npm start` for this computer on
 | Key | On foot | In the van |
 | --- | --- | --- |
 | WASD, mouse | Move and look | Drive and look |
-| E | Use, pick up a box, get in | Get out |
-| G, or hold and release the left button | Put the box down (or an ingredient back), or throw the box | |
+| E | Use, pick up a box, get in, answer, knock, take the money | Get out |
+| Left button at a door | Ask for more | |
+| G, or hold and release the left button | Put the box down (or an ingredient back, or turn an order down), or throw the box | |
 | Space | Jump, climb into the open back | Handbrake |
 | F, H | | Headlights, horn |
 | M | Town map | Town map (co-driver, or when stopped) |
 | T | | Put a tipped van back on its wheels |
 | Shift, C, R | Sprint, crouch, respirator | |
 | Q; 1, 2, 3 | Mark a spot; wave, point, dance | Mark a spot |
-| Esc | Menu: tonight's job, invite, bring the van home, settings | |
+| Esc | Menu: tonight's orders, invite, bring the van home, settings | |
 
-A night so far: make candy (below), pack it, open the roller door and the back doors, load boxes, drive to the address on the slip and leave them on the glowing doormat. Shut the back doors first. Two packed boxes are left over from last night. The van's side mirrors work, and the dashboard screen shows a reversing camera with guide lines that bend with the wheels.
+### A night
+
+1. **Answer the phone** on the desk in the bay. It only rings while someone is in the building. Take the order or turn it down. The clock starts at 2:13 with the first order and reaches 6:00 ten minutes later.
+2. **Make the candy** (below) and pack it. Two packed boxes are left over from last night, enough to start with.
+3. **Drive.** Open the roller door and the back doors, load the boxes, shut the back doors, and follow the slip and the map to the address.
+4. **Put the boxes on the doormat and knock.** Better grades pay more. Late, too few, or a worse grade than they asked for pays less.
+5. **Haggle.** Click while the needle is in the green to raise the offer; the dark middle raises it most. A miss costs patience, and so does waiting. Take the money with **E** before they shut the door on you.
+
+The regulars remember tonight: treat them well and they pay more and call more often. At 6:00 the books open. Miss the target and you start the night again.
+
+The van's side mirrors work, and the dashboard screen shows a reversing camera with guide lines that bend with the wheels.
 
 ### Making candy
 
@@ -81,7 +94,7 @@ Live reload at http://localhost:5173. Tuning numbers (speeds, timers) are in `sh
 | Folder | Holds |
 | --- | --- |
 | `client/` | The game in the browser: rendering, sound, input, menus. `client/world/` is the warehouse and the town, `client/sim.ts` the van and box physics |
-| `server/` | Rooms, and everything shared that players must agree on: doors, seats, who holds which box, deliveries, and the production line (`server/line.ts`) |
+| `server/` | Rooms, and everything shared that players must agree on: doors, seats, who holds which box, the production line (`server/line.ts`), and the phone, customers and money (`server/night.ts`) |
 | `shared/` | Message formats, tuning numbers and movement smoothing used by both |
 | `tools/` | Development scripts, and the ones that made the 3D models |
 | `docs/` | The built copy for GitHub Pages. Made by `npm run pages`, not edited by hand; its networking is in `client/direct.ts` |
@@ -91,13 +104,13 @@ The driver's computer runs the van and box physics; everyone else follows it, an
 
 After `node tools/fetch-assets.mjs`, run `node tools/slim-town-props.mjs` to thin out the street furniture again.
 
-`npm test` checks types and rules. `npm run build` then `npm run test:game` plays the game, van and production line included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). `npm run pages` then `npm run test:pages` checks the copy without a server; `PAGES=1` in front of the other game tests runs them on it too. To feel lag yourself, start the server with `LAG_MS=50`.
+`npm test` checks types and rules. `npx tsx tests/full-night.ts solo` (or `duo`) plays a whole ten-minute night at human speed and prints what it earned, for balancing. `npm run build` then `npm run test:game` plays the game, van, production line and customers included, in two real browsers with 100 ms of simulated lag (needs `npm i --no-save playwright` and `npx playwright install chromium`). `npm run pages` then `npm run test:pages` checks the copy without a server; `PAGES=1` in front of the other game tests runs them on it too. To feel lag yourself, start the server with `LAG_MS=50`.
 
 ## Stages
 
 1. **Done:** two players online in the warehouse
 2. **Done:** van, town and delivering boxes
 3. **Done:** production line, side mirrors and reversing camera
-4. Orders, customers and the full night
+4. **Done:** orders, customers and the full night
 5. Suspicion, the patrol car, inspections, upgrades, saving
 6. Lighting, sound and performance polish

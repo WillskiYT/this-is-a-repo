@@ -1,5 +1,5 @@
 /** Two players in the warehouse: joining, moving, using things, dropping out and coming back. */
-import { at, click, free, OUT, place, play, text, until, wait } from './browser';
+import { at, click, free, OUT, PAGES, place, play, text, until, wait } from './browser';
 
 void play('Players', async ({ url, browser, server, open, ready, check }) => {
   const ca = await browser.newContext(), cb = await browser.newContext();
@@ -117,6 +117,8 @@ void play('Players', async ({ url, browser, server, open, ready, check }) => {
   const shot = async (p: any, n: string) => { await p.screenshot({ path: `${OUT}/${n}.png`, timeout: 20000 }).catch(() => {}); };
   await shot(a, 'end');
 
+  // The web copy has no server to lose; the host leaving is in pages.e2e.ts.
+  if (PAGES) return;
   server.stop(); await wait(400);
   check('losing the server is noticed', await until(a, `__game.net.status === 'reconnecting'`));
   await server.start();

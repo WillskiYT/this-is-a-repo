@@ -1,19 +1,23 @@
 import * as THREE from 'three';
 import './style.css';
-import { BOXES, DOOR, DOOR_BUTTONS, LINE, NET, PLAYER, POSTS, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
+import { BOXES, DOOR, DOOR_BUTTONS, LINE, NET, NIGHT, PHONE, PLAYER, POSTS, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
 import { SnapshotBuffer, wrapAngle } from '../shared/interp';
 import { FLAG, unpack, type Emote, type PeerInfo, type PlayerState, type ServerMsg, type WorldState } from '../shared/protocol';
-import { bagWeight, canPour, grade, isFull, NAMES, newLine, offers, poured, swirling, tasks, trayAt, vialAt, vialX, type Act, type Ingredient, type Line, type Note, type Post } from '../shared/line';
+import { bagWeight, canPour, grade, isFull, NAMES, newLine, offers, packed, poured, swirling, tasks, trayAt, vialAt, vialX, type Act, type Ingredient, type Line, type Note, type Post } from '../shared/line';
+import { clock, needle, newNight, type Night, type NightEvent, type Order } from '../shared/night';
+import { REGULARS } from '../shared/people';
 import { ADDRESSES } from '../shared/town';
 import { startFrame } from '../shared/start';
 import { loadAssets } from './assets';
 import { Sound } from './audio';
 import { Avatar, CARRY, damp, FirstPersonArms, type Ride } from './avatar';
+import { Customers } from './customers';
 import { Input, type Action } from './input';
 import { vialSpot } from './lab';
 import { ITEM_GRIP, LineView } from './line';
 import { Mirrors } from './mirrors';
 import { Net } from './net';
+import { Phone } from './phone';
 import { GROUP, Physics, type Body } from './physics';
 import { HANDS, Renderer } from './render';
 import { onSettings, setPreset, settings } from './settings';
@@ -22,6 +26,7 @@ import { PUBLIC, Ui, type Meter } from './ui';
 import { BoxViews, RollerDoor, VanView } from './van';
 import type { Pusher } from './world/curtain';
 import { Town } from './world/town';
+import { CASTERS } from './world/town/light';
 import { Warehouse } from './world/warehouse';
 
 const STEP = 1 / 60;
@@ -37,6 +42,8 @@ async function boot() {
   const van = new VanView(assets), door = new RollerDoor(assets, physics, house.scene, town.scene);
   const sim = new Sim(physics, startFrame()), making = new LineView(assets, house), boxes = new BoxViews(making.bagging.make), mirrors = new Mirrors(van.root);
   const sound = new Sound({ fans: house.fanSpots, vat: house.vatSpot, clock: house.clockSpot, curtains: house.curtains.map((c) => c.mesh.position) });
+  const customers = new Customers(assets, town, physics), phone = new Phone();
+  house.scene.add(phone.root); house.scene.add(phone.theirs);
   town.scene.add(van.beam, van.beam.target);
   town.scene.traverse((o) => { if ((o as THREE.Light).isLight) o.layers.enable(HANDS); });
   /** Puts something in the world it stands in, so the right lamps light it. */
@@ -55,6 +62,7 @@ async function boot() {
   camera.add(arms.root);
   arms.root.add(boxes.mine, making.mine);
   boxes.mine.position.set(0, -0.52, -0.72);
+  phone.mine.traverse((o) => o.layers.set(HANDS)); phone.mine.position.set(0.3, -0.1, -0.5); phone.mine.rotation.set(1.12, 0.12, 0.1); phone.mine.scale.setScalar(1.25); arms.root.add(phone.mine);
   camera.rotation.order = 'YXZ';
   const me = {
     /** Turned with the mouse. In a seat it is measured from the front of the van. */
@@ -89,9 +97,16 @@ async function boot() {
   boxes.boxes.forEach((b) => place(b, true));
 
   let world: WorldState = {
-    fans: true, air: 1, paused: false, minutes: 133, solo: false, door: false, back: false, lights: false, host: 0, seats: [-1, -1],
-    held: BOXES.home.map(() => -1), job: { to: 0, done: 0, need: 1, total: 0 },
+    fans: true, air: 1, paused: false, solo: false, door: false, back: false, lights: false, host: 0, seats: [-1, -1],
+    held: BOXES.home.map(() => -1),
   };
+  let night: Night = newNight();
+  /** When we picked up the phone, when the door opened for us, and where the needle was when we asked. */
+  const talk = { answered: 0, opened: 0, key: '', since: 0, stop: null as number | null, asked: 0 };
+  /** Boxes a customer took, hidden until they turn up at home again. */
+  const taken = BOXES.home.map(() => 0);
+  const warmed = new Set<number>();
+  let restart = false;
   let line: Line = newLine(), lineKey = '', drainAt = 0;
   let peers: PeerInfo[] = [], inGame = false, sendT = 0, simT = 0, horn = -1;
   const marks = [0, 1].map(() => ({ el: ui.tag('mark'), pos: V(), until: 0 }));
@@ -170,8 +185,62 @@ async function boot() {
     seatChanged(seat, mySeat());
     sim.setHeld(w.held); sim.setBack(w.back); sim.setHost(net.slot < 0 || w.host === net.slot);
     if (w.seats[0] < 0) horn = -1;
-    const j = w.job;
-    ui.job(inGame ? { address: ADDRESSES[j.to].label, done: j.done, need: j.need, total: j.total } : null);
+  };
+
+  // ---- the night ----
+  /** Are we the one on the phone, or at the door? */
+  const onPhone = () => inGame && !!night.call && night.call.by === net.slot;
+  const atDoor = () => inGame && !!night.deal && night.deal.by === net.slot;
+  /** Full boxes on a doormat, best first: the ones the customer will look at. */
+  const onMat = (at: number) => { const a = ADDRESSES[at]; return world.held.flatMap((h, i) => { const p = sim.boxAt(i); return h < 0 && p.y < 1.6 && packed(line.packs[i]) && Math.hypot(p.x - a.x, p.z - a.z) < NIGHT.mat ? [i] : []; }).sort((a, b) => line.packs[b].q / line.packs[b].n - line.packs[a].q / line.packs[a].n); };
+  const setNight = (n: Night, fresh = false) => {
+    const old = night;
+    night = n;
+    if (!inGame) return;
+    ui.night(n);
+    for (const o of n.orders) if (!warmed.has(o.who)) { warmed.add(o.who); customers.warm(o.who, view.gl); }
+    if (n.call?.by === net.slot && old.call?.by !== net.slot) { talk.answered = performance.now(); sound.voice(n.call.who, 0.5 + n.call.say.length * 0.045, eyePos, 0.5); }
+    if (n.deal?.by === net.slot && old.deal?.order !== n.deal.order) talk.opened = performance.now();
+    if (fresh) return;
+    if (n.n !== old.n) {                                              // back to 2:13
+      spawn(net.slot, null); me.post = null; me.leaving = false; me.map = false; me.letGo = -1; me.charging = false; ui.map(false); taken.fill(0);
+      ui.screen(input.active ? 'playing' : 'paused');
+      if (restart) void input.lock(); else ui.notice(`${friend()} started a new night`, 5);
+      restart = false;
+      return;
+    }
+    const o = n.orders.find((x) => !old.orders.some((y) => y.id === x.id));
+    if (o) ui.notice(`${REGULARS[o.who].name}, ${ADDRESSES[o.at].label}. Be there by ${clock(o.due)}`, 5);
+    if (n.phase === 'over' && old.phase !== 'over') { sound.morning(n.cash >= n.target); finish(); }
+  };
+  /** Six o'clock: put everything down and look at the books. */
+  const finish = () => { release1(); setHorn(false); me.map = false; ui.map(false); ui.results(night); input.unlock(); ui.screen('over'); };
+  const onEvent = (k: NightEvent, who: number, v = 0) => {
+    const name = REGULARS[who]?.name, r = REGULARS[who], deal = night.deal;
+    switch (k) {
+      case 'taken': sound.hangUp(PHONE); break;
+      case 'refused': sound.hangUp(PHONE); ui.notice(`${name} will call somebody else`); break;
+      case 'missed': if (indoors(eyePos)) sound.hangUp(PHONE); ui.notice(`${name} hung up`); break;
+      case 'empty': ui.notice('Put full boxes on the mat, then knock', 4); break;
+      case 'hit': case 'great': case 'miss': case 'final': sound.haggle(k); break;
+      case 'sold':
+        sound.cash(); ui.notice(`${name} paid $${v}`, 4);
+        if (deal) { const ids = onMat(deal.at).slice(0, deal.boxes); customers.collect(ids.map((i) => boxes.boxes[i])); ids.forEach((i) => { taken[i] = performance.now() + 1500; }); }
+        customers.leave(r.deal, 'happy'); night = { ...night, deal: null }; break;
+      case 'walked': ui.notice(`${name} shut the door on you. The candy is still yours`, 5); customers.leave(r.walk, 'angry'); night = { ...night, deal: null }; break;
+      case 'late': ui.notice(`${name} is still waiting. Late boxes pay less`, 5); sound.notify(false); break;
+      case 'stood': ui.notice(`Too late. ${name} went to bed`, 5); sound.notify(false); break;
+      case 'gone': setTimeout(() => { if (inGame) ui.notice(`${name} will not call again tonight`, 5); }, 3000); break;
+    }
+  };
+  /** Asks for more, with the needle where it is right now. */
+  const ask = () => {
+    const d = night.deal;
+    if (!d || !d.zone || talk.stop !== null) return;
+    const now = performance.now(), at = needle((now - talk.since) / 1000, d.speed);
+    if (now - talk.opened < 350) return;                               // still the click from before
+    talk.stop = at; talk.asked = now;
+    net.send({ t: 'haggle', do: 'push', v: Math.round(at * 1000) / 1000 });
   };
 
   // ---- the production line ----
@@ -299,9 +368,9 @@ async function boot() {
         const fresh = !inGame;
         inGame = true;
         // After a short drop we never left our own screen, so stay where we are.
-        if (fresh) { sim.load(m.sim); door.open = m.world.door ? 1 : 0; spawn(m.slot, m.last ? unpack(m.last) : null); }
-        setWorld(m.world); me.leaving = false; setLine(m.line);
-        if (fresh) { ui.screen('paused'); void input.lock(); } else ui.notice('Back online');
+        if (fresh) { night = m.night; sim.load(m.sim); door.open = m.world.door ? 1 : 0; spawn(m.slot, m.last ? unpack(m.last) : null); }
+        setWorld(m.world); me.leaving = false; setLine(m.line); setNight(m.night, fresh);
+        if (night.phase === 'over') finish(); else if (fresh) { ui.screen('paused'); void input.lock(); } else ui.notice('Back online');
         history.replaceState(null, '', m.world.solo ? cleanUrl() : `?room=${m.code}`);
         setPeers(m.peers);
         break;
@@ -323,13 +392,8 @@ async function boot() {
       case 'sim': sim.receive(m.f, performance.now()); break;
       case 'put': if (sim.host) sim.put(m.boxes, m.van); break;
       case 'horn': horn = m.on ? m.slot : -1; break;
-      case 'delivered': {
-        const a = ADDRESSES[m.to].label;
-        sound.delivered(m.finished);
-        const said = { A: 'They loved it', B: 'They liked it', C: 'They ate it', D: 'They had questions', F: 'They will never speak of it' }[grade(m.q)];
-        ui.notice(m.finished ? `${said}. ${a} is done, the next address is on your slip` : `Grade ${grade(m.q)} delivered to ${a}. ${said}`, 5);
-        break;
-      }
+      case 'night': setNight(m.night); break;
+      case 'event': onEvent(m.k, m.who, m.v); break;
       case 'emote': other.avatar.play(m.e); break;
       case 'mark': showMark(m.slot, V(...m.p)); break;
       case 'world': setWorld(m.world, m.by); break;
@@ -348,7 +412,7 @@ async function boot() {
     peers = []; other.info = null; other.buf.clear(); other.state = null; other.aboard = false; other.avatar.root.visible = false;
     world = { ...world, paused: false, door: false, back: false, lights: false, fans: true, seats: [-1, -1], held: BOXES.home.map(() => -1) };
     sim.setHeld(world.held); sim.setBack(false); sim.setHost(true); sim.put([], undefined); sim.load(startFrame());
-    door.open = 0; ui.job(null); ui.drive(null); ui.map(false); ui.charge(0); ui.hint([]);
+    door.open = 0; night = newNight(); ui.night(null); ui.call(null); ui.deal(null); ui.drive(null); customers.reset(); taken.fill(0); restart = false; ui.map(false); ui.charge(0); ui.hint([]);
   };
   sim.setHost(true);
 
@@ -361,10 +425,12 @@ async function boot() {
   ui.onResume = () => { sound.start(); void input.lock(); };
   ui.onInvite = () => net.send({ t: 'open' });
   ui.onVanHome = () => net.send({ t: 'van', do: 'home' });
+  ui.onAgain = () => { restart = true; net.send({ t: 'again' }); };
   ui.onLeave = () => { net.leave(); stop(); history.replaceState(null, '', cleanUrl()); ui.screen('clockin'); };
   input.onWaiting = (on) => { if (inGame) ui.resuming(on); };
   input.onLock = (locked) => {
     if (!inGame) return;
+    if (night.phase === 'over') { if (locked) input.unlock(); else ui.screen('over'); return; }
     ui.screen(locked ? 'playing' : 'paused');
     if (locked) canvas.focus(); else { me.charging = false; setHorn(false); release1(); }
     if (world.solo) net.send({ t: 'pause', on: !locked });
@@ -388,6 +454,8 @@ async function boot() {
   /** What E would do right now: the best thing under the crosshair. */
   const target = (): Use | null => {
     const seat = mySeat(), box = holding() >= 0, full = box || hand() !== null;
+    if (atDoor()) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => { if (performance.now() - talk.opened > 600) net.send({ t: 'haggle', do: 'take', v: 0 }); } };      // not the second half of a double tap
+    if (onPhone()) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => { if (performance.now() - talk.answered > 350) net.send({ t: 'phone', do: 'yes' }); } };
     if (me.post) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => use('post', -1) };
     if (seat >= 0) return { at: eyePos, text: '', reach: 9, aim: -1, run: () => net.send({ t: 'seat', seat: -1 }) };
     const list: Use[] = [
@@ -395,6 +463,8 @@ async function boot() {
       { at: DOOR_BUTTONS[indoors(body.pos) ? 0 : 1], reach: VAN.reach, aim: 0.88, text: world.door ? 'Close the roller door' : 'Open the roller door', run: () => net.send({ t: 'door', on: !world.door }) },
       { at: sim.toWorld(VAN.back, sim.view.van), reach: VAN.reach, aim: 0.8, text: world.back ? 'Close the back doors' : 'Open the back doors', run: () => net.send({ t: 'van', do: 'back' }) },
     ];
+    if (night.call && night.call.by < 0 && indoors(body.pos)) list.push({ at: PHONE, reach: PHONE.reach, aim: 0.8, text: 'Answer the phone', run: () => net.send({ t: 'phone', do: 'answer' }) });
+    if (!me.aboard && !night.deal && night.phase === 'on') for (const o of night.orders) { const f = town.frontDoors.get(o.at)!, n = Math.min(o.boxes, onMat(o.at).length); list.push({ at: { x: f.x, y: 1.5, z: f.z }, reach: NIGHT.talk, aim: 0.75, text: n ? `Knock, with ${n} of ${o.boxes} on the mat` : `Knock. ${o.boxes > 1 ? `They want ${o.boxes} full boxes` : 'They want a full box'} on the mat`, run: () => { sound.knock({ x: f.x, y: 1.4, z: f.z }); net.send({ t: 'knock', order: o.id }); } }); }
     if (!full && !me.aboard) {
       const side = sim.toLocal(body.pos).x;
       VAN.doors.forEach((d, i) => { if (world.seats[i] < 0 && side * d.x > 0) list.push({ at: sim.toWorld(d, sim.view.van), reach: VAN.reach, aim: 0.7, text: i ? 'Get in as co-driver' : 'Drive the van', run: () => net.send({ t: 'seat', seat: i }) }); });
@@ -431,6 +501,7 @@ async function boot() {
   const press1 = () => { early = false; me.work.on = true; me.work.since = performance.now(); sendWork(); };
   input.onTrigger = (down) => {
     if (!inGame) return;
+    if (atDoor() && !me.work.on && !me.charging) { if (down) ask(); return; }
     early = down && me.post === 'scale' && !making.bagging.ready;
     if (me.post) { if (!down) release1(); else if (me.post !== 'stir' && me.post !== 'valve' && !me.work.on && !(me.post === 'lab' && swirling(line)) && !(me.post === 'scale' && !making.bagging.ready)) press1(); return; }
     if (typeof hand() === 'string') {
@@ -463,7 +534,7 @@ async function boot() {
       net.send({ t: 'mark', p: [p.x, p.y, p.z] });
     },
     wave: () => emote('wave'), point: () => emote('point'), dance: () => emote('dance'),
-    drop: () => { if (hand() !== null) { const o = offers(line, net.slot, false, -1).find((x) => x.act === 'back'); if (o && Math.hypot(o.at.x - body.pos.x, o.at.z - body.pos.z) < LINE.reach) use('back', 0); else ui.notice(o ? 'Put it back where you got it' : 'Not on the floor. The rack, the table or the mistakes bin', 3); } else release(0); },
+    drop: () => { if (onPhone()) net.send({ t: 'phone', do: 'no' }); else if (hand() !== null) { const o = offers(line, net.slot, false, -1).find((x) => x.act === 'back'); if (o && Math.hypot(o.at.x - body.pos.x, o.at.z - body.pos.z) < LINE.reach) use('back', 0); else ui.notice(o ? 'Put it back where you got it' : 'Not on the floor. The rack, the table or the mistakes bin', 3); } else release(0); },
     lights: () => { if (mySeat() === 0) net.send({ t: 'van', do: 'lights' }); },
     flip: () => { if (mySeat() >= 0 || sim.now.pos.distanceTo(eyePos) < 5) net.send({ t: 'van', do: 'flip' }); },
     map: () => {
@@ -474,7 +545,7 @@ async function boot() {
   input.onAction = (a) => { if (inGame && !(world.solo && world.paused)) actions[a](); };
 
   const myState = (): PlayerState => {
-    const seat = mySeat(), t = performance.now(), mask = me.maskOn ? 0 : FLAG.maskOff, pitch = me.pitch;
+    const seat = mySeat(), t = simAt, mask = me.maskOn ? 0 : FLAG.maskOff, pitch = me.pitch;
     if (seat >= 0) return { t, x: VAN.eyes[seat].x, y: VAN.seatFeet.y, z: VAN.seatFeet.z, yaw: me.yaw, pitch, vx: 0, vz: 0, flags: FLAG.aboard | mask };
     const flags = (body.crouched ? FLAG.crouch : 0) | (body.grounded ? 0 : FLAG.air) | mask | (holding() >= 0 || hand() !== null ? FLAG.carry : 0);
     if (me.aboard) {
@@ -494,6 +565,8 @@ async function boot() {
     }
     el.style.display = show ? '' : 'none';
   };
+  /** The moment my position and the van's belong to. Friends are told this, not when it was sent: after a hitch, several steps leave together. */
+  let simAt = performance.now();
   let beepT = 0, acc = 0, last = performance.now(), menuT = 0, frames = 0, both = false;
   // Step the graphics down when a few seconds in a row are too slow to play.
   const pace = { n: 0, t: 0, skip: 30, wait: 0 }, meter = { n: 0, t: 0 };
@@ -572,6 +645,7 @@ async function boot() {
     physics.step();
     sim.after(STEP);
     listen();
+    customers.step(body, seat < 0 && !me.aboard);
     const vp = sim.now.pos, under = Math.abs(vp.x - DOOR.x + 0.15) < 3.1 && Math.abs(vp.z) < 3.4;
     const blocks = (p: { x: number; z: number }) => Math.abs(p.x - DOOR.x + 0.15) < 0.6 && Math.abs(p.z) < 2.2;
     door.step(STEP, world.door, !under && !blocks(body.pos) && !(other.state && blocks(other.at)));
@@ -581,6 +655,10 @@ async function boot() {
 
     me.prev.copy(body.pos as THREE.Vector3); me.localPrev.copy(sim.toLocal(body.pos));
     withVan();
+    if (atDoor() && now - talk.opened < 700) {                          // face them
+      const m = customers.mouth, dx = m.x - body.pos.x, dz = m.z - body.pos.z;
+      if (customers.visible) { me.yaw += wrapAngle(Math.atan2(-dx, -dz) - me.yaw) * 0.09; me.pitch += (Math.atan2(m.y - 0.24 - body.pos.y - me.eye, Math.hypot(dx, dz)) - me.pitch) * 0.09; }
+    }
     if (pouring()) { overVat(); me.local.copy(sim.toLocal(body.pos)); return; }
     if (early && me.post === 'scale' && making.bagging.ready) press1();
     if (me.post) { atPost(me.post); me.local.copy(sim.toLocal(body.pos)); return; }
@@ -614,13 +692,24 @@ async function boot() {
   const gripAt = (steer: number): [THREE.Vector3, THREE.Vector3] => [van.grip(-1, steer, V()), van.grip(1, steer, V())];
   const HOLD: [THREE.Vector3, THREE.Vector3] = [V(-0.27, -0.58, -0.66), V(0.27, -0.58, -0.66)];
 
+  /** Soonest first. */
+  const orders = (): Order[] => [...night.orders].sort((a, b) => a.due - b.due);
+  /** What the phone and the van need from us, on top of what the line needs. */
+  const errands = (scale: number) => {
+    const out: ReturnType<typeof tasks> = [], c = night.call, ready = line.packs.flatMap((p, i) => (packed(p) && i !== scale ? [i] : []));
+    if (c && c.by < 0) out.push({ text: 'The phone is ringing', level: 2 }); else if (night.phase === 'wait' && !c) out.push({ text: 'Wait for the phone on the desk', level: 0 });
+    if (night.orders.length && ready.length && !ready.some((i) => sim.inCargo(sim.boxAt(i)) || world.held[i] >= 0)) out.push({ text: 'Load the packed boxes into the van', level: 0 });
+    return out;
+  };
+
   const tick = (now: number) => {
     requestAnimationFrame(tick);
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
     frames++;
     watchPace(dt);
-    for (acc += dt; acc >= STEP; acc -= STEP) simulate(now - acc + STEP);      // each step at its own moment, also after a long frame
+    for (acc += dt; acc >= STEP; acc -= STEP) simulate(now - (acc - STEP) * 1000);      // each step at its own moment, also after a long frame
+    simAt = now - acc * 1000;
 
     const k = acc / STEP, seat = mySeat(), vv = sim.view.van, myBox = holding();
     sim.draw(k, now, dt);
@@ -654,10 +743,10 @@ async function boot() {
     place(camera, camIn); place(mineCarrier, camIn); place(van.root, vanIn);
     camera.updateMatrixWorld();
     camera.getWorldPosition(eyePos); camera.getWorldDirection(lookDir);
-    van.update(dt, sim, world, eyePos);
+    van.update(dt, sim, { back: world.back, lights: world.lights, minutes: night.minutes }, eyePos);
 
     arms.root.visible = inGame && !me.map;
-    boxes.mine.visible = myBox >= 0;
+    boxes.mine.visible = myBox >= 0; phone.mine.visible = onPhone() && !me.post && seat < 0 && myBox < 0 && hand() === null;
     if (inGame) {
       let hold: Parameters<FirstPersonArms['update']>[4];
       if (seat === 0) {
@@ -668,7 +757,8 @@ async function boot() {
         const swing = Math.sin(a * 2) * 0.012 * me.bob, back = me.charge * 0.12;
         boxes.mine.position.set(0, -0.52 + swing - me.pitch * 0.06, -0.72 + back);
         hold = { hands: HOLD.map((h) => h.clone().add(V(0, swing - me.pitch * 0.06, back))) as [THREE.Vector3, THREE.Vector3] };
-      } else if (me.post) {
+      } else if (onPhone() && !me.post && hand() === null) hold = { hands: [V(-0.2, -0.74, -0.4), V(0.305, -0.17, -0.51)], open: 0, close: 0.62 };
+      else if (me.post) {
         const toCam = camera.matrixWorld.clone().invert();
         hold = { hands: making.grips(me.post, line).map((g) => g.applyMatrix4(toCam)) as [THREE.Vector3, THREE.Vector3], open: me.post === 'tray' ? 0.7 : 0.1, close: me.post === 'tray' ? 0 : me.post === 'stir' || me.post === 'tap' || me.post === 'valve' ? 0.85 : 0.6,
           look: new THREE.Quaternion().setFromEuler(new THREE.Euler(me.pitch, wrapAngle(me.yaw - POSTS[me.post].yaw), 0, 'YXZ')) };      // the body stays upright when we look down
@@ -696,6 +786,7 @@ async function boot() {
 
     // The other player.
     const s = net.status === 'online' ? other.buf.sample(now) : null, theirSeat = seatOf(other.info?.slot ?? -1);
+    let ear: [THREE.Vector3, THREE.Vector3] | undefined;
     if (s && other.info?.connected) {
       const aboard = other.aboard, p = theirSeat >= 0 ? V(VAN.eyes[theirSeat].x, VAN.seatFeet.y, VAN.seatFeet.z) : V(s.x, s.y, s.z);
       const theirPost = line.posts[other.info.slot];
@@ -705,7 +796,14 @@ async function boot() {
       riding(aboard, other.carrier);
       place(other.carrier, aboard ? vanIn : indoors(other.at));
       other.avatar.root.visible = true;
-      other.avatar.update({ ...s, x: p.x, y: p.y, z: p.z }, dt, { yaw: aboard ? vanYaw() : 0, seat: aboard ? theirSeat : -1, hands: theirSeat === 0 ? hands() : theirPost ? making.grips(theirPost, line) : making.theirGrip(line, other.info.slot), wide: gripOf(other.info.slot) });
+      const calling = night.call?.by === other.info.slot && theirSeat < 0 && !theirPost && line.hands[other.info.slot] === null && !world.held.includes(other.info.slot);
+      if (calling) {                                                  // phone at the right ear, the other hand hanging
+        const f = other.yaw, right = V(Math.cos(f), 0, -Math.sin(f)), ahead = V(-Math.sin(f), 0, -Math.cos(f));
+        other.avatar.headPosition(phone.theirs.position).addScaledVector(right, 0.135).addScaledVector(ahead, 0.05).add(V(0, 0.07, 0));
+        phone.theirs.rotation.set(1.35, f + Math.PI / 2, 0, 'YXZ'); place(phone.theirs, indoors(other.at));
+        ear = [other.at.clone().addScaledVector(right, -0.33).addScaledVector(ahead, 0.08).add(V(0, 0.92, 0)), phone.theirs.position.clone().addScaledVector(right, 0.03).add(V(0, -0.05, 0))];
+      }
+      other.avatar.update({ ...s, x: p.x, y: p.y, z: p.z }, dt, { yaw: aboard ? vanYaw() : 0, seat: aboard ? theirSeat : -1, hands: theirSeat === 0 ? hands() : theirPost ? making.grips(theirPost, line) : ear ?? making.theirGrip(line, other.info.slot), wide: gripOf(other.info.slot) });
       const air = !!(s.flags & FLAG.air);
       if (other.wasAir && !air) sound.land(0.4, other.at);
       other.wasAir = air;
@@ -714,6 +812,7 @@ async function boot() {
       const together = aboard && (seat >= 0 || me.aboard);
       placeTag(other.tag, other.head, !me.map && other.head.distanceTo(eyePos) < 24 && (together || !house.blocked(eyePos, other.head)), 0.42);
     } else placeTag(other.tag, eyePos, false);
+    phone.theirs.visible = !!ear;
     marks.forEach((m) => placeTag(m.el, m.pos, inGame && !me.map && now < m.until, 0.05));
 
     // Boxes: in hands, or wherever physics left them.
@@ -723,7 +822,7 @@ async function boot() {
         const own = h === net.slot, c = own ? inHands(feet, me.yaw, body.crouched) : inHands(other.at, other.yaw, !!((other.state?.flags ?? 0) & FLAG.crouch));
         sim.carry(i, c.pos, c.quat);
       }
-      b.visible = !(h === net.slot && inGame && !fly);
+      b.visible = !(h === net.slot && inGame && !fly) && !(now < taken[i] && !indoors(v.pos));
       b.position.copy(v.pos); b.quaternion.copy(v.quat);
       place(b, sim.inCargo(v.pos, vv) ? vanIn : indoors(v.pos));
     });
@@ -736,6 +835,7 @@ async function boot() {
       const own = slot === net.slot, c = own ? inHands(feet, me.yaw, body.crouched) : inHands(other.at, other.yaw, !!((other.state?.flags ?? 0) & FLAG.crouch));
       return own || (other.state && indoors(other.at)) ? { pos: c.pos.clone(), quat: c.quat.clone() } : null;
     });
+    making.mine.visible = camIn || (net.slot >= 0 && line.hands[net.slot] !== null);
     if (camIn) making.update(dt, line, inGame ? net.slot : -1, me.work, held, { indoors: true }, me.pitch, camera, atScale() < 0 ? null : { id: atScale(), slot: (i) => boxes.slot(atScale(), i) });
     const scale = atScale();
     boxes.update(dt, line.packs, myBox, scale, (id) => making.bagging.coming(id));
@@ -748,14 +848,18 @@ async function boot() {
     const far = eyePos.distanceTo(V(DOOR.x, 1.6, 0));
     both = door.open > 0.005 && far < 75 && (far < 4 || seeing.setFromProjectionMatrix(sight.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)).intersectsBox(doorway));
     house.scene.userData.still = !camIn && far > 14 && frames % 120 !== 0;                  // from down the street nobody sees its shadows move
-    if (camIn || both) house.update(dt, world, people, camera);
+    phone.update(dt, inGame ? night.call : null, night.minutes, world.paused);
+    if (camIn || both) house.update(dt, world, night.minutes, people, camera);
+    const talker = night.deal ? (night.deal.by === net.slot ? eyePos : other.state ? other.head : null) : customers.visible && eyePos.distanceTo(customers.mouth) < 7 ? eyePos : null;
+    customers.update(dt, night, talker);
     if (!camIn || both) {
       const c = town.casters; c.length = 0;
       c.push({ x: vv.pos.x, y: vv.pos.y + 1.4, z: vv.pos.z, yaw: vanYaw(), hx: 0.98, hy: 1.2, hz: 2.75 });
       if (inGame && seat < 0 && !me.aboard) c.push({ x: feet.x, y: feet.y + 0.92, z: feet.z, yaw: me.yaw, hx: 0.28, hy: 0.9, hz: 0.28 });
       if (other.state && !other.aboard) c.push({ x: other.at.x, y: other.at.y + 0.92, z: other.at.z, yaw: other.yaw, hx: 0.28, hy: 0.9, hz: 0.28 });
+      if (customers.visible && c.length < CASTERS) c.push(customers.caster);
     }
-    if (!camIn || both) town.update(dt, world, { eye: eyePos, door: door.open });
+    if (!camIn || both) town.update(dt, inGame ? orders().map((o) => o.at) : [], { eye: eyePos, door: door.open });
 
     // Cooking fumes: worst right over the vat, and only for a bare face.
     const fumes = camIn && eyePos.x > 1.9 && eyePos.z < 1.1 ? Math.min(1, line.heat * 1.5) * THREE.MathUtils.smoothstep(6 - eyePos.distanceTo(house.vatSpot), 0, 4) : 0;
@@ -772,22 +876,30 @@ async function boot() {
     ui.drive(seat >= 0 ? { kmh: Math.round(Math.abs(sim.speed) * 3.6), reverse: sim.speed < -0.4, lights: world.lights, seat: seat as 0 | 1 } : null);
     ui.charge(me.charging ? Math.max(0.02, me.charge) : 0);
     const over = seat >= 0 && sim.upright < 0.6;
-    ui.todo(inGame && seat < 0 && !me.map && indoors(eyePos) ? tasks(line, net.slot, myBox >= 0, scale, world.fans) : []);
-    ui.meter(inGame && !me.map ? reading() : null);
+    ui.todo(inGame && seat < 0 && !me.map && indoors(eyePos) ? [...errands(scale), ...tasks(line, net.slot, myBox >= 0, scale, world.fans)] : []);
+    const deal = inGame && !me.map ? night.deal : null, mineToTalk = atDoor();
+    if (deal) {
+      const key = `${deal.order}|${deal.round}|${deal.zone}`;
+      if (key !== talk.key) { talk.key = key; talk.since = now; talk.stop = null; }
+      if (talk.stop !== null && now - talk.asked > 1500) talk.stop = null;       // no answer: the line dropped it
+    } else talk.key = '';
+    const close = mineToTalk || eyePos.distanceTo(customers.mouth) < 14;
+    ui.deal(deal && close ? deal : null, mineToTalk && deal ? talk.stop ?? needle(Math.max(0, now - talk.since) / 1000, deal.speed) : null);
+    ui.call(onPhone() && !me.map ? night.call : null, Math.max(0, 1 - (now - talk.answered) / 1000 / NIGHT.phone.rings));
+    ui.meter(inGame && !me.map && !onPhone() && !mineToTalk ? reading() : null);
     const POST_KEYS: Record<Post, [string, string][]> = { lab: swirling(line) ? [['Mouse', 'Swirl in circles']] : [['A D', 'Choose a vial'], ['Hold click', 'Pour it in']], stir: [['Mouse', 'Stir in circles']], valve: [['A D', 'Less or more gas']], tap: line.alone ? [['Hold click', 'Pour'], ['A D', 'Slide the tray']] : [['Hold click', 'Pour']], tray: [['A D', 'Slide the tray']], scale: [['Hold click', 'Fill a bag']] };
-    ui.hint(!inGame ? [] : me.post ? [...POST_KEYS[me.post], ['E', 'Leave']] : over ? [['T', 'Back on the wheels'], ['E', 'Get out']]
+    ui.hint(!inGame || onPhone() || mineToTalk ? [] : me.post ? [...POST_KEYS[me.post], ['E', 'Leave']] : over ? [['T', 'Back on the wheels'], ['E', 'Get out']]
       : seat === 0 ? [['Space', 'Handbrake'], ['F', 'Headlights'], ['H', 'Horn'], ['M', 'Map'], ['E', 'Get out']]
       : seat === 1 ? [['M', 'Map'], ['Q', 'Mark a spot'], ['E', 'Get out']]
       : myBox >= 0 ? [['G', 'Put it down'], ['Hold click', 'Throw']] : []);
     if (me.map && seat === 0 && Math.abs(sim.speed) > 2) { me.map = false; ui.map(false); }
     if (me.map) {
-      const j = ADDRESSES[world.job.to];
       ui.map(true, {
         van: { x: vv.pos.x, z: vv.pos.z, yaw: vanYaw() }, me: { x: eyePos.x, z: eyePos.z, yaw: Math.atan2(-lookDir.x, -lookDir.z) },
-        friend: other.state ? { x: other.at.x, z: other.at.z, yaw: other.yaw } : null, target: { x: j.x, z: j.z, label: j.label },
+        friend: other.state ? { x: other.at.x, z: other.at.z, yaw: other.yaw } : null, targets: orders().map((o) => { const a = ADDRESSES[o.at]; return { x: a.x, z: a.z, label: `${a.label}, ${clock(o.due)}` }; }),
       });
     }
-    ui.line(net.status === 'reconnecting' ? 'Reconnecting' : world.paused && !world.solo ? `Paused until ${friend()} is back. They can rejoin with code ${net.code}`
+    ui.line(net.status === 'reconnecting' ? 'Reconnecting' : world.paused && !world.solo && night.phase !== 'over' ? `Paused until ${friend()} is back. They can rejoin with code ${net.code}`
       : inGame && !other.info && !world.solo ? `You're alone. Send your friend the code ${net.code}` : foul > 0.35 ? (fumes * 0.85 > 1 - house.air * 1.25 ? 'Cooking fumes. Put your respirator on (R)' : 'The air is bad. Put your respirator on (R)') : '');
 
     // Mirrors first: they are part of the picture that follows.
@@ -806,7 +918,7 @@ async function boot() {
     if (!inGame || net.status !== 'online') return;
     if (sim.host && !world.paused) {
       const moving = sim.velocity.length() > 0.03 || sim.steer !== 0 || sim.now.pos.distanceTo(simBefore) > 0.002 || world.held.some((h) => h >= 0) || thumps.some((b) => b.vel.length() > 0.03);
-      if (moving || ++simT % 10 === 0) { net.sendSim(sim.frame(performance.now())); simBefore.copy(sim.now.pos); }
+      if (moving || ++simT % 10 === 0) { net.sendSim(sim.frame(simAt)); simBefore.copy(sim.now.pos); }
     }
     if ((me.post || typeof hand() === 'string') && ++workT % 2 === 0) sendWork();
     const s = myState(), still = Math.hypot(s.vx, s.vz) < 0.01 && body.grounded;
@@ -816,6 +928,9 @@ async function boot() {
   // Background tabs stop drawing. Keep standing there instead of drifting off.
   document.addEventListener('visibilitychange', () => { last = performance.now(); });
 
+  phone.onRing = () => sound.ring(PHONE);
+  customers.onSpeak = (who, seconds) => sound.voice(who, seconds, customers.mouth);
+  customers.onDoor = (open, slam) => sound.frontDoor(customers.mouth, open, slam);
   making.bagging.onBear = (n) => sound.bear(n, POSTS.scale.at);
   making.bagging.onClose = () => sound.bagShut(POSTS.scale.at);
   making.bagging.onLand = () => { sound.bagLand(STATIONS.box); if (me.post === 'scale') me.dip = Math.max(me.dip, 0.018); };
@@ -830,6 +945,7 @@ async function boot() {
   Object.assign(window, { __game: { inVat,
     input, net, me, body, view, house, town, sim, van, door, physics, settings, begin,
     get inGame() { return inGame; }, get world() { return world; }, get other() { return other.state; }, get otherAt() { return other.at; }, get otherVisible() { return other.avatar.root.visible; },
+    customers, phone, get night() { return night; }, setNight, get onMat() { return onMat; },
     get frames() { return frames; }, get peers() { return peers; }, get seat() { return mySeat(); }, get holding() { return holding(); }, get line() { return line; }, get post() { return me.post; }, get hand() { return hand(); }, making, mirrors, setLine, get both() { return both; }, get use() { return target()?.text ?? null; },
     spawn, act: (n: Action) => actions[n](), trigger: (d: boolean) => input.onTrigger(d), screen: (s: Parameters<Ui['screen']>[0]) => ui.screen(s),
   } });

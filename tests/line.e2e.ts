@@ -1,9 +1,8 @@
 /** The production line with two players: suit up, mix, cook, pour, cool, bag, and sell what came out. */
 import { LINE, POSTS } from '../shared/config';
 import { packed, trayQuality } from '../shared/line';
-import { ADDRESSES } from '../shared/town';
 import { click, free, play, text, until, wait } from './browser';
-import { autopilot, blind, emptyBox, homes, isMixed, leave, lift, line, mould, post, scoop, suitUp, toTable } from './hands';
+import { answer, autopilot, blind, emptyBox, homes, isMixed, knock, leave, lift, line, mould, night, post, scoop, suitUp, toDoor, toMat, toTable } from './hands';
 
 void play('Line, two players', async ({ browser, open, check }) => {
   const [a, b] = await Promise.all([open('A', await browser.newContext()), open('B', await browser.newContext())]);
@@ -51,17 +50,16 @@ void play('Line, two players', async ({ browser, open, check }) => {
   await post(a, 0, 'scale', 'Bag the bears');
   check('four bags make a packed box', await until(b, `__game.line.packs[3].n === ${LINE.bag.perBox}`, 30000), (await line(b)).packs[3]);
   const l = await line(a), box = l.packs[3], tray = l.trays.find((t) => t.at === 'table');
-  check('it is good candy', packed(box) && box.q / box.n > 70, { box: +(box.q / box.n).toFixed(0), tray: tray && +trayQuality(tray).toFixed(0) });
+  check('it is good candy', packed(box) && box.q / box.n > 70, { box: +(box.q / box.n).toFixed(0), tray: tray && +trayQuality(tray, LINE.cool.graceSeconds).toFixed(0) });
   if (l.posts[0]) await leave(a, 0);
 
   // --- sell it ---
-  const job = await a.evaluate('__game.world.job');
-  const door = ADDRESSES[job.to], drop = (id: number) => a.evaluate((v: number[]) => { (window as any).__game.sim.put([[v[0], v[1], 0.6, v[2], 0, -0.1, 0]]); }, [id, door.x, door.z]);
-  await drop(3);
-  check('the packed box counts at the door', await until(b, `__game.world.job.total === ${job.total + 1}`));
-  await wait(400); check('and the message says how it went', /^Grade A/.test(await text(a, '#notice')), await text(a, '#notice'));
-  await drop(4); await wait(1200);
-  check('an empty one does not count', (await b.evaluate('__game.world.job.total')) === job.total + 1 && /half-empty/.test(await text(b, '#notice')), await text(b, '#notice'));
+  const order = (await answer(b, 1))!; await toMat(a, order.at, [4]); await toDoor(b, order.at);
+  check('nobody opens for an empty box', !(await knock(b, 1)) && /full boxes/.test(await text(b, '#notice')), await text(b, '#notice'));
+  await toMat(a, order.at, [3]); await until(b, `__game.onMat(${order.at}).length === 1`);
+  check('the customer opens for the packed one', (await knock(b, 1)) && (await until(a, '__game.night.deal.grade === 4 || __game.night.deal.grade === 3')), (await night(a)).deal);
+  await wait(300); await b.keyboard.press('KeyE');
+  check('and pays both of us', (await until(a, '__game.night.cash > 0')) && (await until(b, '__game.night.cash > 0')), `$${(await night(b)).cash}`);
   check('the sold box comes home empty', await until(b, `__game.line.packs[3].n === 0 && Math.hypot(__game.sim.boxAt(3).x - ${homes[3].x}, __game.sim.boxAt(3).z - ${homes[3].z}) < 3`));
 
   // --- one leaves in the middle of a job ---

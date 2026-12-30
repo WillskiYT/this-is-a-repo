@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIR, BOXES, DOOR_BUTTONS, JOB, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
+import { AIR, BOXES, DOOR_BUTTONS, NIGHT, PHONE, SPAWNS, VAN, VENT_SWITCH } from '../shared/config';
 import { SnapshotBuffer, wrapAngle } from '../shared/interp';
 import { FLAG, pack, parseClientMsg, SIM_LENGTH, SIM_VAN, unpack, type Placement, type PlayerState, type ServerMsg } from '../shared/protocol';
 import { homeOf, startFrame } from '../shared/start';
@@ -21,6 +21,7 @@ describe('messages from players', () => {
     ['unknown emote', '{"t":"emote","e":"floss"}'], ['a mark in space', '{"t":"mark","p":[0,900,0]}'], ['fans maybe', '{"t":"fans","on":"yes"}'],
     ['a seat that does not exist', '{"t":"seat","seat":7}'], ['a box that does not exist', '{"t":"grab","id":99}'], ['a box thrown into orbit', '{"t":"drop","at":[0,0,1,0,0,900,0]}'],
     ['half a physics frame', '{"t":"sim","f":[1,2,3]}'], ['a made-up van order', '{"t":"van","do":"fly"}'],
+    ['a prank call', '{"t":"phone","do":"prank"}'], ['a needle off the bar', '{"t":"haggle","do":"push","v":7}'], ['a nameless order', '{"t":"knock"}'],
   ])('refuses %s', (_n, raw) => expect(parseClientMsg(raw)).toBeNull());
   it('cleans names and codes', () => {
     expect(parseClientMsg('{"t":"join","code":" ab-cd ","name":"<b>Walt</b>   W."}')).toMatchObject({ code: 'ABCD', name: 'bWaltb W.' });
@@ -136,7 +137,7 @@ describe('rooms', () => {
   });
 });
 
-describe('the van, the boxes and the job', () => {
+describe('the van, the boxes and the doorstep', () => {
   const link = () => { const got: ServerMsg[] = []; return { got, send(m: ServerMsg) { got.push(structuredClone(m)); }, close() {} }; };
   const last = (l: ReturnType<typeof link>, t: string) => l.got.filter((m) => m.t === t).at(-1);
   const count = (l: ReturnType<typeof link>, t: string) => l.got.filter((m) => m.t === t).length;
@@ -175,15 +176,39 @@ describe('the van, the boxes and the job', () => {
     r.handle(1, { t: 'sim', f: frame() }); expect(count(a, 'sim')).toBe(0);
     r.handle(0, { t: 'sim', f: frame() }); expect(count(b, 'sim')).toBe(1); expect(count(a, 'sim')).toBe(0);
   });
-  it('counts each delivered box once and then picks another address', () => {
-    const { r, a } = pair(), to = ADDRESSES[r.world.job.to], on: [number, number, number] = [to.x, CURB + 0.24, to.z];
-    r.handle(0, { t: 'sim', f: frame([0, ...on]) }); r.handle(0, { t: 'sim', f: frame([0, ...on]) });
-    expect(r.world.job).toMatchObject({ done: 1, total: 1 });
-    expect(last(a, 'put')).toMatchObject({ boxes: [homeOf(0)] });
-    r.handle(0, { t: 'sim', f: frame() }); expect(r.world.job.done).toBe(1);
-    r.handle(0, { t: 'sim', f: frame([1, ...on]) });
-    expect(JOB.boxes).toBe(2); expect(r.world.job).toMatchObject({ done: 0, total: 2 }); expect(ADDRESSES[r.world.job.to]).not.toBe(to);
-    expect(last(a, 'delivered')).toMatchObject({ finished: true });
+  it('takes an order from the desk, sells a box at the right door, and sends the empty one home', () => {
+    const { r, a } = pair(() => 0.4);
+    r.handle(0, { t: 'phone', do: 'answer' }); expect(r.shift.night.call).toBeNull();
+    for (let t = 0; t < NIGHT.phone.first + 1; t++) r.tick(1);
+    expect(r.shift.night.call).toMatchObject({ by: -1 });
+    at(r, 1, 6, 0); r.handle(1, { t: 'phone', do: 'answer' }); expect(r.shift.night.call!.by).toBe(-1);                     // too far
+    at(r, 0, PHONE.x, PHONE.z - 1); r.handle(0, { t: 'phone', do: 'answer' }); r.handle(1, { t: 'phone', do: 'yes' }); expect(r.shift.night.orders).toHaveLength(0);
+    r.handle(0, { t: 'phone', do: 'yes' });
+    const o = r.shift.night.orders[0], to = ADDRESSES[o.at], full = r.making.line.packs.findIndex((p) => p.n === 4), on: [number, number, number] = [to.x, CURB + 0.24, to.z];
+    r.handle(0, { t: 'sim', f: frame([full, ...on]) });
+    r.handle(0, { t: 'knock', order: o.id }); expect(r.shift.night.deal).toBeNull();                                        // still in the warehouse
+    at(r, 0, to.x, to.z); r.handle(0, { t: 'knock', order: o.id }); expect(r.shift.night.deal).toMatchObject({ by: 0, boxes: 1 });
+    at(r, 1, to.x, to.z); r.handle(1, { t: 'grab', id: full }); expect(r.world.held[full]).toBe(-1);                        // hands off while they look at it
+    r.handle(1, { t: 'haggle', do: 'take', v: 0 }); expect(r.shift.night.cash).toBe(0);
+    r.handle(0, { t: 'haggle', do: 'take', v: 0 }); expect(r.shift.night.cash).toBeGreaterThan(0);
+    expect(last(a, 'put')).toMatchObject({ boxes: [homeOf(full)] }); expect(r.making.line.packs[full].n).toBe(0);
+    expect(last(a, 'event')).toMatchObject({ k: 'sold', who: o.who }); expect(last(a, 'night')).toMatchObject({ night: { orders: [], deal: null } });
+    r.handle(1, { t: 'grab', id: full }); expect(r.world.held[full]).toBe(-1);
+    r.handle(0, { t: 'sim', f: frame() }); at(r, 1, BOXES.home[full].x, BOXES.home[full].z); r.handle(1, { t: 'grab', id: full }); expect(r.world.held[full]).toBe(1);
+  });
+  it('ends at six, stands still, and starts over for both', () => {
+    const { r, a, b } = pair(() => 0.4);
+    at(r, 0, PHONE.x, PHONE.z - 1);
+    for (let t = 0; t < 6; t++) r.tick(1);
+    r.handle(0, { t: 'phone', do: 'answer' }); r.handle(0, { t: 'phone', do: 'yes' });
+    r.handle(0, { t: 'again' }); expect(r.shift.night.n).toBe(1);
+    r.handle(0, { t: 'fans', on: false }); r.world.lights = true;
+    for (let t = 0; t < NIGHT.seconds + 2; t++) r.tick(1);
+    expect(r.world.paused).toBe(true); expect(last(b, 'night')).toMatchObject({ night: { phase: 'over', minutes: 360, stood: 1 } });
+    r.drop(1, b); r.add(b, 'B', undefined, false); expect(last(b, 'joined')).toMatchObject({ night: { phase: 'over' } });
+    r.handle(1, { t: 'again' });
+    expect(r.world).toMatchObject({ paused: false, lights: false, fans: true }); expect(last(a, 'night')).toMatchObject({ night: { n: 2, phase: 'wait', minutes: 133, cash: 0, target: NIGHT.target.duo } });
+    expect(last(a, 'put')).toMatchObject({ van: 'home' });
   });
   it('works the roller door only from its buttons, and the back doors from the back', () => {
     const { r } = pair();

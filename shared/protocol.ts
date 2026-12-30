@@ -1,5 +1,6 @@
 import { BOXES, WORLD } from './config';
 import { ACTS, type Act, type Line, type Note } from './line';
+import type { Night, NightEvent } from './night';
 
 export const FLAG = { crouch: 1, air: 2, maskOff: 4,
   /** Standing in the back of the van: the position is in van space. */
@@ -15,7 +16,7 @@ export interface PlayerState {
 export interface PeerInfo { slot: number; name: string; connected: boolean }
 /** Shared facts only the server may change. */
 export interface WorldState {
-  fans: boolean; air: number; paused: boolean; minutes: number;
+  fans: boolean; air: number; paused: boolean;
   solo: boolean;
   /** Roller door, van back doors, headlights: true is open or on. */
   door: boolean; back: boolean; lights: boolean;
@@ -25,7 +26,6 @@ export interface WorldState {
   seats: [number, number];
   /** Who carries each box, or -1. */
   held: number[];
-  job: { to: number; done: number; need: number; total: number };
 }
 
 /** Physics from the host: time, van position (3), rotation (4), velocity (3), steering, gas, brake, then 7 numbers per box. */
@@ -56,13 +56,21 @@ export type ClientMsg =
   | { t: 'do'; act: Act; n: number }
   /** What our hands do at a post: position, button, and one number that depends on the post. */
   | { t: 'work'; x: number; y: number; on: boolean; v: number }
+  /** The burner phone: pick up, then take the order or turn it down. */
+  | { t: 'phone'; do: 'answer' | 'yes' | 'no' }
+  /** At the door of an open order. */
+  | { t: 'knock'; order: number }
+  /** Ask for more with the needle at `v`, or take the money. */
+  | { t: 'haggle'; do: 'push' | 'take'; v: number }
+  /** After the results: another night. */
+  | { t: 'again' }
   | { t: 'echo'; c: number }
   | { t: 'leave' };
 
 /** 'ended': the friend whose browser ran the night has closed it. */
 export type JoinError = 'not_found' | 'full' | 'busy' | 'bad_request' | 'ended';
 export type ServerMsg =
-  | { t: 'joined'; code: string; slot: number; token: string; peers: PeerInfo[]; world: WorldState; last: PackedState | null; sim: SimFrame; line: Line }
+  | { t: 'joined'; code: string; slot: number; token: string; peers: PeerInfo[]; world: WorldState; last: PackedState | null; sim: SimFrame; line: Line; night: Night }
   | { t: 'error'; error: JoinError }
   | { t: 'peers'; peers: PeerInfo[] }
   | { t: 's'; slot: number; s: PackedState }
@@ -74,8 +82,9 @@ export type ServerMsg =
   /** For the host: put these boxes here, and the van back home or on its wheels. */
   | { t: 'put'; boxes: Placement[]; van?: 'flip' | 'home' }
   | { t: 'horn'; slot: number; on: boolean }
-  /** `q`: quality of the box, 0 to 100. */
-  | { t: 'delivered'; to: number; finished: boolean; q: number }
+  | { t: 'night'; night: Night }
+  /** `who`: the regular it is about, or -1. `v`: dollars, for a sale. */
+  | { t: 'event'; k: NightEvent; who: number; v?: number }
   | { t: 'line'; line: Line }
   | { t: 'note'; k: Note; slot: number; v?: number }
   | { t: 'replaced' };
@@ -136,6 +145,10 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     }
     case 'do': return ACTS.includes(m.act as Act) && num(m.n) ? { t: 'do', act: m.act as Act, n: m.n } : null;
     case 'work': return [m.x, m.y, m.v].every((v) => num(v) && Math.abs(v) < 100) && typeof m.on === 'boolean' ? { t: 'work', x: m.x as number, y: m.y as number, on: m.on, v: m.v as number } : null;
+    case 'phone': return m.do === 'answer' || m.do === 'yes' || m.do === 'no' ? { t: 'phone', do: m.do } : null;
+    case 'knock': return num(m.order) ? { t: 'knock', order: m.order } : null;
+    case 'haggle': return (m.do === 'push' || m.do === 'take') && num(m.v) && m.v >= 0 && m.v <= 1 ? { t: 'haggle', do: m.do, v: m.v } : null;
+    case 'again': return { t: 'again' };
     case 'fans': return typeof m.on === 'boolean' ? { t: 'fans', on: m.on } : null;
     case 'echo': return num(m.c) ? { t: 'echo', c: m.c } : null;
     case 'leave': return { t: 'leave' };

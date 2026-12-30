@@ -1,10 +1,11 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { AIR, BOXES, DOOR, DOOR_BUTTONS, JOB, LINE, NET, SHIFT, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
+import { AIR, BOXES, DOOR, DOOR_BUTTONS, LINE, NET, NIGHT, PHONE, SPAWNS, STATIONS, VAN, VENT_SWITCH } from '../shared/config';
 import { offers, packed } from '../shared/line';
 import { homeOf, startFrame } from '../shared/start';
 import { FLAG, SIM_VAN, type ClientMsg, type JoinError, type PackedState, type PeerInfo, type Placement, type ServerMsg, type WorldState } from '../shared/protocol';
 import { ADDRESSES } from '../shared/town';
 import { ProductionLine } from './line';
+import { NightShift } from './night';
 
 /** What a room needs from a connection. Keeps the rules testable without a network. */
 export interface Link { send(m: ServerMsg): void; close(): void }
@@ -19,22 +20,34 @@ export class Room {
   world: WorldState;
   sim = startFrame();
   emptySince = 0;
-  /** Boxes already counted as delivered, until the host has taken them away. */
-  private gone = new Set<number>();
+  /** Boxes sold at a door, and where they stood, until the host has taken them away. */
+  private gone = new Map<number, [number, number]>();
   private soloPause = false;
-  readonly making: ProductionLine;
-  private lineSent = '';
+  making!: ProductionLine;
+  shift!: NightShift;
+  private lineSent = ''; private nightSent = '';
 
   constructor(readonly code: string, solo = false, private random: () => number = Math.random) {
     this.world = {
-      fans: true, air: 1, paused: false, minutes: SHIFT.startMinutes, solo, door: false, back: false, lights: false, host: 0,
-      seats: [-1, -1], held: BOXES.home.map(() => -1), job: { to: this.nextJob(-1), done: 0, need: JOB.boxes, total: 0 },
+      fans: true, air: 1, paused: false, solo, door: false, back: false, lights: false, host: 0,
+      seats: [-1, -1], held: BOXES.home.map(() => -1),
     };
-    this.making = new ProductionLine(random, (k, slot, v) => this.send({ t: 'note', k, slot, v }));
+    this.newNight(1);
   }
-  private nextJob(last: number) {
-    const to = Math.floor(this.random() * ADDRESSES.length);
-    return to === last ? (to + 1) % ADDRESSES.length : to;
+  private newNight(n: number) {
+    this.making = new ProductionLine(this.random, (k, slot, v) => this.send({ t: 'note', k, slot, v }));
+    this.shift = new NightShift(this.random, (k, who, v) => this.send({ t: 'event', k, who, v }), n);
+  }
+  /** Everything back in its place at 2:13, with whoever is here. */
+  private again() {
+    const w = this.world;
+    this.newNight(this.shift.night.n + 1); this.gone.clear();
+    Object.assign(w, { fans: true, air: 1, door: false, back: false, lights: false, seats: [-1, -1], held: BOXES.home.map(() => -1) });
+    this.sim = startFrame();
+    this.making.setAlone(this.connected < 2); this.shift.setTeam(this.connected);
+    this.pickHost(); this.updatePause();
+    this.put(BOXES.home.map((_, id) => homeOf(id)), 'home');
+    this.send({ t: 'world', world: w }); this.sendLine(true); this.sendNight(true);
   }
   private get seatsOpen() { return this.world.solo ? 1 : MAX_PLAYERS; }
 
@@ -45,6 +58,10 @@ export class Room {
   private sendLine(force = false) {
     const line = this.making.view(), text = JSON.stringify(line);
     if (force || text !== this.lineSent) { this.lineSent = text; this.send({ t: 'line', line }); }
+  }
+  private sendNight(force = false) {
+    const night = this.shift.view(), text = JSON.stringify(night);
+    if (force || text !== this.nightSent) { this.nightSent = text; this.send({ t: 'night', night }); }
   }
   /** The box standing on the packing table, or -1. */
   private get atScale() {
@@ -81,13 +98,13 @@ export class Room {
     this.soloPause = false;
     this.updatePause();
     this.pickHost();
-    this.making.setAlone(this.connected < 2);
-    link.send({ t: 'joined', code: this.code, slot: i, token: s.token, peers: this.peers, world: this.world, last: s.last, sim: this.sim, line: this.making.view() });
+    this.making.setAlone(this.connected < 2); this.shift.setTeam(this.connected);
+    link.send({ t: 'joined', code: this.code, slot: i, token: s.token, peers: this.peers, world: this.world, last: s.last, sim: this.sim, line: this.making.view(), night: this.shift.view() });
     // Show the newcomer where everyone already stands.
     this.slots.forEach((o, j) => { if (j !== i && o.link && o.last) link.send({ t: 's', slot: j, s: o.last }); });
     this.send({ t: 'peers', peers: this.peers }, i);
     this.send({ t: 'world', world: this.world }, i);
-    this.sendLine();
+    this.sendLine(); this.sendNight();
     return i;
   }
 
@@ -96,18 +113,18 @@ export class Room {
     if (!s || s.link !== link) return;          // already replaced by a newer connection
     s.link = null;
     this.release(slot);
-    this.making.release(slot);
-    this.making.setAlone(this.connected < 2);
+    this.making.release(slot); this.shift.release(slot);
+    this.making.setAlone(this.connected < 2); this.shift.setTeam(this.connected);
     this.updatePause();
     this.pickHost();
     if (!this.connected) this.emptySince = Date.now();
     this.send({ t: 'peers', peers: this.peers });
     this.send({ t: 'world', world: this.world });
-    this.sendLine();
+    this.sendLine(); this.sendNight();
   }
 
-  /** The night pauses while someone who was playing is missing. */
-  private updatePause() { this.world.paused = this.soloPause || (this.slots.length === MAX_PLAYERS && this.connected < MAX_PLAYERS); }
+  /** The night pauses while someone who was playing is missing, and once it is over. */
+  private updatePause() { this.world.paused = this.soloPause || this.shift.night.phase === 'over' || (this.slots.length === MAX_PLAYERS && this.connected < MAX_PLAYERS); }
 
   /** The driver's computer runs the physics, so driving never lags. Otherwise whoever had it keeps it. */
   private pickHost() {
@@ -179,10 +196,11 @@ export class Room {
       }
       case 'sim':
         if (slot !== w.host || w.paused) break;
-        this.sim = m.f; this.send({ t: 'sim', f: m.f }, slot); this.deliveries();
+        this.sim = m.f; this.send({ t: 'sim', f: m.f }, slot);
+        for (const [id, at] of this.gone) { const [x, , z] = this.box(id); if (Math.hypot(x - at[0], z - at[1]) > 3) this.gone.delete(id); }
         break;
       case 'grab': {
-        if (w.held[m.id] >= 0 || w.held.includes(slot) || w.seats.includes(slot) || this.making.busy(slot) || this.gone.has(m.id) || !this.near(slot, this.box(m.id), BOXES.reach)) { refused(); break; }
+        if (w.held[m.id] >= 0 || w.held.includes(slot) || w.seats.includes(slot) || this.making.busy(slot) || this.gone.has(m.id) || this.shift.onTable(m.id) || !this.near(slot, this.box(m.id), BOXES.reach)) { refused(); break; }
         w.held[m.id] = slot; changed();
         break;
       }
@@ -224,6 +242,24 @@ export class Room {
         else if (!m.on || this.near(slot, [v.x, v.y, v.z], LINE.reach)) this.making.tip(slot, m.on, m.v, !((s.last?.[8] ?? 0) & FLAG.maskOff));
         break;
       }
+      case 'phone': {
+        const ok = !w.paused && !w.seats.includes(slot) && (m.do !== 'answer' || this.near(slot, [PHONE.x, PHONE.y, PHONE.z], PHONE.reach));
+        if (ok) this.shift.phone(slot, m.do, this.shift.night.deal?.by === slot);
+        this.sendNight(true);
+        break;
+      }
+      case 'knock': {
+        const o = this.shift.night.orders.find((x) => x.id === m.order), a = o && ADDRESSES[o.at];
+        if (a && !w.paused && !w.seats.includes(slot) && this.near(slot, [a.x, 0, a.z], NIGHT.talk)) this.shift.knock(slot, m.order, this.onMat(o.at));
+        this.sendNight(true);
+        break;
+      }
+      case 'haggle':
+        if (w.paused) break;
+        if (m.do === 'push') this.shift.push(slot, m.v); else this.sold(this.shift.take(slot));
+        this.sendNight(true);
+        break;
+      case 'again': if (this.shift.night.phase === 'over') this.again(); break;
       case 'emote': this.send({ t: 'emote', slot, e: m.e }, slot); break;
       case 'mark': this.send({ t: 'mark', slot, p: m.p }, slot); break;
       case 'echo': s.link?.send({ t: 'echo', c: m.c }); break;
@@ -240,27 +276,20 @@ export class Room {
 
   private inVan(p: PackedState) { return Math.abs(p[1]) < 2 && Math.abs(p[2]) < 4 && Math.abs(p[3]) < 4; }
 
-  /** Counts boxes that were put down at the right door. */
-  private deliveries() {
-    const w = this.world, a = ADDRESSES[w.job.to];
-    for (let id = 0; id < w.held.length; id++) {
-      const [x, y, z] = this.box(id), there = w.held[id] < 0 && y < 1.6 && Math.hypot(x - a.x, z - a.z) < JOB.radius;
-      if (!there) { this.gone.delete(id); continue; }
-      if (this.gone.has(id)) continue;
-      this.gone.add(id);
-      const p = this.making.line.packs[id];
-      if (!packed(p)) { this.send({ t: 'note', k: 'unfinished', slot: -1 }); continue; }
-      const q = p.q / p.n;
-      this.making.emptied(id);
-      w.job.done++; w.job.total++;
-      const finished = w.job.done >= w.job.need, to = w.job.to;
-      if (finished) { w.job.to = this.nextJob(to); w.job.done = 0; }
-      this.slots[w.host]?.link?.send({ t: 'put', boxes: [homeOf(id)] });
-      this.send({ t: 'delivered', to, finished, q });
-      this.send({ t: 'world', world: w });
-      this.sendLine();
-      if (finished) break;
-    }
+  /** The full boxes standing on a doormat. */
+  private onMat(at: number) {
+    const a = ADDRESSES[at];
+    return this.world.held.flatMap((h, id) => {
+      const [x, y, z] = this.box(id), p = this.making.line.packs[id];
+      return h < 0 && y < 1.6 && !this.gone.has(id) && packed(p) && Math.hypot(x - a.x, z - a.z) < NIGHT.mat ? [{ id, q: p.q / p.n }] : [];
+    });
+  }
+  /** The customer takes these boxes. Empty ones appear back in the warehouse. */
+  private sold(ids: number[]) {
+    if (!ids.length) return;
+    for (const id of ids) { const [x, , z] = this.box(id); this.making.emptied(id); this.gone.set(id, [x, z]); }
+    this.slots[this.world.host]?.link?.send({ t: 'put', boxes: ids.map(homeOf) });
+    this.sendLine();
   }
 
   tick(dt: number) {
@@ -269,6 +298,11 @@ export class Room {
     w.air = Math.min(1, Math.max(0, w.air + (w.fans ? dt / AIR.clearSeconds : -dt / AIR.foulSeconds) - this.making.tick(dt, w.fans)));
     if (Math.round(w.air * 50) !== before) this.send({ t: 'world', world: w });
     this.sendLine();
+    // The phone only rings where someone can hear it.
+    const inside = this.slots.some((s, i) => s.link && this.where(i)[0] > DOOR.x - 0.5);
+    this.sold(this.shift.tick(dt, this.connected, inside));
+    if (this.shift.night.phase === 'over') { this.updatePause(); this.send({ t: 'world', world: w }); }
+    this.sendNight();
   }
 }
 

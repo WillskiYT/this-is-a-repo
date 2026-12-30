@@ -33,9 +33,45 @@ export const PLAYER = {
   gravity: 14,
 };
 
-export const SHIFT = {
-  /** The shift always starts at 2:13 AM. The clock starts moving in the "full night" stage. */
-  startMinutes: 2 * 60 + 13,
+/** The night: calls, customers and money. Clock times are minutes after midnight. */
+export const NIGHT = {
+  /** The clock stands at 2:13 until the first call is answered, then runs to 6:00 in this many real seconds. */
+  start: 2 * 60 + 13, end: 6 * 60, seconds: 600,
+  /** What the night has to bring in, alone and with two. */
+  target: { solo: 250, duo: 450 },
+  phone: {
+    /** Seconds before the first ring, between calls, and until the caller gives up. It only rings while someone is in the building. */
+    first: 4, gap: [24, 46], rings: 30,
+    /** Open orders at once, alone and with two. Nobody calls after `last`. */
+    open: { solo: 2, duo: 3 }, last: 4 * 60 + 55,
+  },
+  order: {
+    /** Clock minutes to deliver one box, more for each extra one, and a bit of luck. */
+    time: 88, perBox: 18, luck: 22,
+    /** Never due later than this. Late is still welcome for `grace` minutes, but cheaper. */
+    latest: 5 * 60 + 52, grace: 40,
+  },
+  /** How close to the doormat a box must stand, and you, to do business. */
+  mat: 1.9, talk: 3.4,
+  price: {
+    /** Dollars for a box, by grade from F to A. */
+    box: [12, 35, 70, 100, 130],
+    late: 0.7, mid: 0.6, short: 0.9, mood: 0.08,
+    /** The most a customer can be talked up to, as a share of the fair price. */
+    most: 1.35,
+  },
+  haggle: {
+    /** Width of the good zone, how much it shrinks each round, and the share of it that is perfect. */
+    zone: 0.27, shrink: 0.85, perfect: 0.36,
+    /** Sweeps of the needle per second, and how much faster each round. */
+    speed: 0.62, faster: 0.17,
+    /** Share of the way to the best price won by a hit and by a perfect one. */
+    hit: 0.24, great: 0.42,
+    /** Patience, from 1 to 0: lost by a miss, by asking at all, and per second of standing there. */
+    miss: 0.36, ask: 0.05, wait: 1 / 45, mood: 0.12,
+  },
+  /** At this mood a regular stops calling. */
+  gone: -3,
 };
 
 export const AIR = {
@@ -53,6 +89,9 @@ export const SPAWNS: ReadonlyArray<{ x: number; y: number; z: number; yaw: numbe
 ];
 
 export const VENT_SWITCH = { x: 1.72, y: 1.45, z: -3.3, reach: 2.4 };
+
+/** The burner phone on the desk in the bay. */
+export const PHONE = { x: -9.72, y: 0.84, z: 8.22, reach: 2.4 };
 
 /** The roller door between the bay and the street, and the button that works it from either side. */
 export const DOOR = { x: -12, halfWidth: 1.95, height: 3.3, seconds: 2.4 };
@@ -88,12 +127,6 @@ export const BOXES = {
   ],
   reach: 2.5,
   throwMin: 2.2, throwMax: 8.5, chargeSeconds: 0.9,
-};
-
-export const JOB = {
-  /** Boxes wanted at each address, and how close to the doormat they must land. */
-  boxes: 2,
-  radius: 1.9,
 };
 
 /** The production line: suit up, mix, cook, pour, cool, bag. */
@@ -142,8 +175,8 @@ export const LINE = {
   /** Someone alone may clip the paddle to the motor. Slower than a person, and it jams. */
   clamp: { stir: 0.7, jamSeconds: [8, 14] },
   pour: { trays: 3, lanes: 3, spare: 0.9, scrapings: 2.4, laneSeconds: 1.5, aloneFlow: 0.75, slide: 1.7, full: 0.85, spill: 0.35 },
-  /** On the rack. With the fans off it takes far longer. Left too long it goes hard. */
-  cool: { seconds: 20, fansOff: 0.35, elsewhere: 0.12, graceSeconds: 30, hardPerSecond: 1.2, hardMost: 45, sticky: 60 },
+  /** On the rack. With the fans off it takes far longer. Left too long it goes hard; alone you get longer, because nobody can fetch it while you drive. */
+  cool: { seconds: 20, fansOff: 0.35, elsewhere: 0.12, graceSeconds: 30, graceAlone: 80, hardPerSecond: 1.2, hardMost: 45, sticky: 60 },
   bag: { perBox: 4, grams: 250, bear: 12, flow: [80, 125], good: 14, bad: 80, longest: 6, least: 40 },
   /** Quality lost each time dirty gloves or a bare face get near the candy. */
   dirt: 0.1, dirtWorst: 0.42,

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import { PEOPLE } from '../shared/people';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 export const PROPS = [
@@ -18,11 +19,11 @@ const TEXTURES = ['concrete_floor_worn_001', 'concrete_wall_008', 'corrugated_ir
 export type TexName = (typeof TEXTURES)[number];
 export interface PbrSet { map: THREE.Texture; normalMap: THREE.Texture; arm: THREE.Texture }
 
-export interface Assets { worker: GLTF; props: Map<PropName, GLTF>; tex: Map<TexName, PbrSet>; env: THREE.Texture }
+export interface Assets { worker: GLTF; people: GLTF[]; props: Map<PropName, GLTF>; tex: Map<TexName, PbrSet>; env: THREE.Texture }
 
 export async function loadAssets(progress: (k: number) => void): Promise<Assets> {
   const gltf = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), tl = new THREE.TextureLoader(), hl = new HDRLoader();
-  const total = 1 + PROPS.length + TEXTURES.length * 3 + 1;
+  const total = 1 + PEOPLE.length + PROPS.length + TEXTURES.length * 3 + 1;
   let done = 0;
   const track = async <T>(p: Promise<T>) => { const v = await p; progress(++done / total); return v; };
   const tex = async (n: string, kind: string) => {
@@ -35,8 +36,9 @@ export async function loadAssets(progress: (k: number) => void): Promise<Assets>
   const model = (n: string) => track(gltf.loadAsync(`./assets/models/${n}.glb`));
   const hdr = async (n: string) => { const t = await track(hl.loadAsync(`./assets/hdri/${n}.hdr`)); t.mapping = THREE.EquirectangularReflectionMapping; return t; };
 
-  const [worker, props, sets, env] = await Promise.all([
+  const [worker, people, props, sets, env] = await Promise.all([
     model('worker'),
+    Promise.all(PEOPLE.map((n) => model(`people/${n}`))),
     Promise.all(PROPS.map(async (n) => [n, await model(n)] as const)),
     Promise.all(TEXTURES.map(async (n) => {
       const [map, normalMap, arm] = await Promise.all([tex(n, 'diff'), tex(n, 'nor'), tex(n, 'arm')]);
@@ -44,5 +46,5 @@ export async function loadAssets(progress: (k: number) => void): Promise<Assets>
     })),
     hdr('empty_warehouse_01'),
   ]);
-  return { worker, props: new Map(props), tex: new Map(sets), env };
+  return { worker, people, props: new Map(props), tex: new Map(sets), env };
 }
