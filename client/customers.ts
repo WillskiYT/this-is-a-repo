@@ -44,6 +44,8 @@ class Person {
   private head: THREE.Object3D; private neck: THREE.Object3D; private faces: THREE.Mesh[] = [];
   private mood = { happy: 0, angry: 0 }; private talkW = 0; private blink = 2; private turnW = 0; private nod = 0; private t = Math.random() * 9;
   speaking = 0;
+  /** How loud their voice is, when there is a real one. */
+  loud: number | null = null; private open = 0;
 
   constructor(gltf: GLTF, worker: GLTF, movies: boolean) {
     const model = clone(gltf.scene), bone = (n: string) => { let b: THREE.Object3D | undefined; model.traverse((o) => { if (o.name.replace(/[^\w]/g, '') === `DEF${n}`) b = o; }); if (!b) throw new Error(`A customer has no bone "${n}"`); return b; };
@@ -85,7 +87,7 @@ class Person {
     const yaw = this.root.rotation.y + this.turnW, side = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
     this.turn(this.neck, UP, this.turnW * 0.45); this.turn(this.head, UP, this.turnW * 0.5); this.turn(this.head, side, this.nod + this.mood.angry * 0.07);
     if ((this.blink -= dt) < -0.13) this.blink = 1.6 + Math.random() * 3.5;
-    const open = this.speaking > 0 ? Math.max(0, Math.sin(this.t * 17) * 0.5 + Math.sin(this.t * 11.3) * 0.45) * 0.8 : 0;
+    const wide = this.loud !== null ? this.loud : this.speaking > 0 ? Math.max(0, Math.sin(this.t * 17) * 0.5 + Math.sin(this.t * 11.3) * 0.45) * 0.8 : 0, open = this.open = damp(this.open, wide, 28, dt);
     const shape: Record<string, number> = { talk: open, happy: this.mood.happy * 0.85, angry: this.mood.angry, blink: this.blink < 0 ? 1 : 0 };
     for (const m of this.faces) for (const k in shape) { const i = m.morphTargetDictionary![k]; if (i !== undefined) m.morphTargetInfluences![i] = shape[k]; }
   }
@@ -131,7 +133,10 @@ export class Customers {
   /** Where their mouth is, for the voice. */
   readonly mouth = new THREE.Vector3();
   onDoor: (open: boolean, slam: boolean) => void = () => {};
-  onSpeak: (who: number, seconds: number) => void = () => {};
+  /** Says it out loud, and tells how long that takes. */
+  onSpeak: (who: number, text: string) => number = (_, text) => 0.5 + text.length * 0.045;
+  /** How loud they are right now. */
+  loud: () => number | null = () => null;
   private slam = false;
   /** Pushes boxes off the doorstep when they come out. */
   private feet: ReturnType<Physics['walker']>; private spot = { x: 0, y: -30, z: 0 }; private away = true;
@@ -158,7 +163,7 @@ export class Customers {
   /** The deal ended: say one more thing, then go back in. */
   leave(text: string, mood: 'happy' | 'angry') {
     if (this.who < 0) return;
-    this.mood = mood; this.slam = mood === 'angry'; this.speak(text); this.linger = this.slam ? 1.5 : 2.6;
+    this.mood = mood; this.slam = mood === 'angry'; this.linger = Math.max(this.slam ? 1.5 : 2.6, this.speak(text) + 0.4);
   }
   /** These boxes go inside with them. */
   collect(boxes: THREE.Object3D[]) {
@@ -175,7 +180,7 @@ export class Customers {
     const dx = me.pos.x - this.spot.x, dz = me.pos.z - this.spot.z, d = Math.hypot(dx, dz), gap = 0.26 + PLAYER.radius - d;
     if (gap > 0 && Math.abs(me.pos.y - this.spot.y) < 1.6) { const f = this.town.frontDoors.get(this.at)!, k = d > 0.05 ? 1 / d : 0; me.nudge(k ? dx * k * gap : Math.sin(f.yaw) * gap, 0, k ? dz * k * gap : Math.cos(f.yaw) * gap); }
   }
-  private speak(text: string) { this.said = text; const t = 0.5 + text.length * 0.045; this.people[this.who].speaking = t; this.onSpeak(this.who, t); }
+  private speak(text: string) { this.said = text; return (this.people[this.who].speaking = this.onSpeak(this.who, text)); }
   private place(who: number, at: number) {
     this.people.forEach((p) => { p.root.visible = false; });
     this.who = who; this.at = at; this.open = 0; this.linger = 0; this.drag = 0; this.slam = false; this.said = '';
@@ -208,7 +213,7 @@ export class Customers {
     p.root.visible = this.open > 0.4 && step > -0.5;
     Object.assign(this.spot, { x: d.x + Math.sin(d.yaw) * step, y: CURB, z: d.z + Math.cos(d.yaw) * step });
     p.root.position.set(d.x + Math.sin(d.yaw) * step, CURB + 0.024, d.z + Math.cos(d.yaw) * step);
-    p.update(dt, this.mood, talker);
+    p.loud = p.speaking > 0 ? this.loud() : null; p.update(dt, this.mood, talker);
     this.mouth.set(p.root.position.x, CURB + 1.55, p.root.position.z);
   }
 }

@@ -14,7 +14,7 @@ const PORT = Number(process.env.PORT) || NET.port;
 const LAG = Number(process.env.LAG_MS) || 0;
 const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.glb': 'model/gltf-binary',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg',
   '.webp': 'image/webp', '.hdr': 'application/octet-stream', '.wasm': 'application/wasm', '.woff2': 'font/woff2',
   '.woff': 'font/woff', '.svg': 'image/svg+xml', '.json': 'application/json',
 };

@@ -199,7 +199,13 @@ async function boot() {
     if (!inGame) return;
     ui.night(n);
     for (const o of n.orders) if (!warmed.has(o.who)) { warmed.add(o.who); customers.warm(o.who, view.gl); }
-    if (n.call?.by === net.slot && old.call?.by !== net.slot) { talk.answered = performance.now(); sound.voice(n.call.who, 0.5 + n.call.say.length * 0.045, eyePos, 0.5); }
+    if (n.call) void sound.cast(n.call.who);
+    if (n.deal) void sound.cast(n.deal.who);                          // joined in the middle of a talk
+    if (n.call && n.call.by >= 0 && old.call?.by !== n.call.by) {
+      if (n.call.by === net.slot) { talk.answered = performance.now(); sound.say('phone', n.call.who, n.call.say, null); }
+      else if (indoors(eyePos)) sound.say('phone', n.call.who, n.call.say, { x: other.at.x, y: other.at.y + 1.6, z: other.at.z }, 0.16);      // tinny, out of a friend's phone
+    }
+    if (old.call && old.call.by >= 0 && (!n.call || n.call.by < 0)) sound.hush('phone');
     if (n.deal?.by === net.slot && old.deal?.order !== n.deal.order) talk.opened = performance.now();
     if (fresh) return;
     if (n.n !== old.n) {                                              // back to 2:13
@@ -412,7 +418,7 @@ async function boot() {
     peers = []; other.info = null; other.buf.clear(); other.state = null; other.aboard = false; other.avatar.root.visible = false;
     world = { ...world, paused: false, door: false, back: false, lights: false, fans: true, seats: [-1, -1], held: BOXES.home.map(() => -1) };
     sim.setHeld(world.held); sim.setBack(false); sim.setHost(true); sim.put([], undefined); sim.load(startFrame());
-    door.open = 0; night = newNight(); ui.night(null); ui.call(null); ui.deal(null); ui.drive(null); customers.reset(); taken.fill(0); restart = false; ui.map(false); ui.charge(0); ui.hint([]);
+    door.open = 0; night = newNight(); ui.night(null); ui.call(null); ui.deal(null); ui.drive(null); customers.reset(); sound.hush('door'); sound.hush('phone'); taken.fill(0); restart = false; ui.map(false); ui.charge(0); ui.hint([]);
   };
   sim.setHost(true);
 
@@ -929,7 +935,7 @@ async function boot() {
   document.addEventListener('visibilitychange', () => { last = performance.now(); });
 
   phone.onRing = () => sound.ring(PHONE);
-  customers.onSpeak = (who, seconds) => sound.voice(who, seconds, customers.mouth);
+  customers.onSpeak = (who, text) => sound.say('door', who, text, customers.mouth); customers.loud = () => sound.loud('door');
   customers.onDoor = (open, slam) => sound.frontDoor(customers.mouth, open, slam);
   making.bagging.onBear = (n) => sound.bear(n, POSTS.scale.at);
   making.bagging.onClose = () => sound.bagShut(POSTS.scale.at);
@@ -945,7 +951,7 @@ async function boot() {
   Object.assign(window, { __game: { inVat,
     input, net, me, body, view, house, town, sim, van, door, physics, settings, begin,
     get inGame() { return inGame; }, get world() { return world; }, get other() { return other.state; }, get otherAt() { return other.at; }, get otherVisible() { return other.avatar.root.visible; },
-    customers, phone, get night() { return night; }, setNight, get onMat() { return onMat; },
+    customers, phone, sound, get night() { return night; }, setNight, get onMat() { return onMat; },
     get frames() { return frames; }, get peers() { return peers; }, get seat() { return mySeat(); }, get holding() { return holding(); }, get line() { return line; }, get post() { return me.post; }, get hand() { return hand(); }, making, mirrors, setLine, get both() { return both; }, get use() { return target()?.text ?? null; },
     spawn, act: (n: Action) => actions[n](), trigger: (d: boolean) => input.onTrigger(d), screen: (s: Parameters<Ui['screen']>[0]) => ui.screen(s),
   } });

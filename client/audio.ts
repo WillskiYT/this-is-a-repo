@@ -1,10 +1,11 @@
 import type { Vector3 } from 'three';
 import { DOOR, STATIONS } from '../shared/config';
 import type { Note } from '../shared/line';
+import { spoken, voiceId } from '../shared/voices';
 
 type Vec = { x: number; y: number; z: number };
 
-/** Every sound is synthesised, so there are no audio files to download or credit. */
+/** Everything but the customers' voices is synthesised. */
 export class Sound {
   private ctx: AudioContext | null = null;
   private out!: GainNode; private noise!: AudioBuffer;
@@ -132,8 +133,49 @@ export class Sound {
     if (open) { this.burst('bandpass', 1300, 4, 0.5, 0.06, at); this.tone(290, 410, 0.05, 0.4, 'sawtooth', at, 0.08); return; }
     this.burst('lowpass', slam ? 420 : 260, 1, slam ? 1.5 : 0.7, slam ? 0.28 : 0.14, at); this.tone(slam ? 110 : 140, 50, slam ? 1 : 0.4, 0.2, 'triangle', at);
   }
-  /** Nobody speaks a real language at this hour. `who` sets the pitch. */
-  voice(who: number, seconds: number, at: Vec, level = 1) {
+  // ---- voices ----
+  private recorded: Promise<Set<string>> | null = null; private takes = new Map<string, AudioBuffer>(); private asked = new Set<number>();
+  /** One voice at the door and one on the phone: with two players both can talk at once. */
+  private talking: Partial<Record<'door' | 'phone', { src: AudioBufferSourceNode; gain: GainNode; ear: AnalyserNode }>> = {}; private wave = new Float32Array(512);
+  /** Fetches what someone may say, as soon as they ring. */
+  async cast(who: number) {
+    if (!this.ctx || this.asked.has(who)) return;
+    const c = this.ctx; this.asked.add(who);
+    const list = await (this.recorded ??= fetch('./assets/voices/index.json').then(async (r) => new Set<string>(r.ok ? await r.json() : []), () => new Set<string>()));
+    await Promise.all(spoken(who).filter((l) => list.has(l.id)).map(async ({ id }) => {
+      try { const r = await fetch(`./assets/voices/${id}.mp3`); if (r.ok) this.takes.set(id, await c.decodeAudioData(await r.arrayBuffer())); } catch { this.asked.delete(who); }      // tried again next time
+    }));
+  }
+  /** Says a line, at a place or right in your ear. Returns how many seconds it takes. */
+  say(line: 'door' | 'phone', who: number, text: string, at: Vec | null, level = 1): number {
+    const take = this.takes.get(voiceId(who, text)), guess = 0.5 + text.length * 0.045;
+    this.hush(line);
+    if (!this.ctx || this.ctx.state !== 'running') return take?.duration ?? guess;
+    if (!take) { this.mumble(who, guess, at ?? undefined, at ? level : level * 0.5); return guess; }
+    const c = this.ctx, src = c.createBufferSource(), gain = c.createGain(), ear = c.createAnalyser(), out = at ? this.panner(at, 1.8, 1.1) : this.muffle;
+    src.buffer = take; ear.fftSize = 512; gain.gain.value = level * 1.5; src.connect(ear);
+    let last: AudioNode = ear; const extra: AudioNode[] = [];
+    if (line === 'phone') for (const [type, f] of [['highpass', 420], ['lowpass', 3100], ['peaking', 1500]] as const) { const b = c.createBiquadFilter(); b.type = type; b.frequency.value = f; if (type === 'peaking') b.gain.value = 7; last.connect(b); last = b; extra.push(b); }
+    last.connect(gain).connect(out); src.start();
+    src.onended = () => { [src, ear, gain, ...extra].forEach((n) => n.disconnect()); if (at) out.disconnect(); if (this.talking[line]?.src === src) delete this.talking[line]; };
+    this.talking[line] = { src, gain, ear };
+    return take.duration;
+  }
+  /** Cuts whoever is talking short. */
+  hush(line: 'door' | 'phone') {
+    const t = this.talking[line]; delete this.talking[line];
+    if (t && this.ctx) { t.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.015); t.src.stop(this.ctx.currentTime + 0.09); }
+  }
+  /** How loud a voice is right now, 0 to 1. Null when nobody talks, or only mumbles. */
+  loud(line: 'door' | 'phone'): number | null {
+    const t = this.talking[line];
+    if (!t) return null;
+    t.ear.getFloatTimeDomainData(this.wave);
+    let sum = 0; for (const v of this.wave) sum += v * v;
+    return Math.min(1, Math.sqrt(sum / this.wave.length) * 5);
+  }
+  /** Stands in for a missing recording. `who` sets the pitch. */
+  private mumble(who: number, seconds: number, at: Vec | undefined, level: number) {
     const base = [104, 236, 128, 142, 98, 214][who] ?? 130, n = Math.min(26, Math.floor(seconds / 0.13));
     for (let i = 0; i < n; i++) {
       if (Math.random() < 0.14) continue;                                    // a breath

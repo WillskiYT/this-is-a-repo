@@ -1,7 +1,9 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { NIGHT } from '../shared/config';
 import { clock, needle, PACE, type NightEvent } from '../shared/night';
-import { REGULARS } from '../shared/people';
+import { PEOPLE, REGULARS } from '../shared/people';
+import { spoken } from '../shared/voices';
 import { NightShift } from '../server/night';
 
 /** A repeatable stream of random numbers. */
@@ -103,4 +105,14 @@ describe('numbers', () => {
       while (s.night.deal!.zone) { const [a, b] = s.night.deal!.zone!; expect(a).toBeGreaterThanOrEqual(0); expect(b).toBeLessThanOrEqual(1); expect((b - a) / s.night.deal!.speed).toBeGreaterThan(0.08); s.push(0, middle([a, b])); } }
   });
   it('has something to say for every regular and every memory', () => { for (const r of REGULARS) for (const t of [...Object.values(r.call), r.good, r.bad, r.late, r.short, ...r.hit, r.great, ...r.miss, r.final, r.deal, r.walk]) expect(t.length).toBeGreaterThan(1); });
+});
+
+describe('voices', () => {
+  const lines = PEOPLE.flatMap((_, i) => spoken(i));
+  it('names every line differently', () => { expect(lines.length).toBeGreaterThan(100); expect(new Set(lines.map((l) => l.id)).size).toBe(lines.length); });
+  it('has a recording for all of them, or for none', () => {
+    const dir = 'public/assets/voices', list: string[] = existsSync(`${dir}/index.json`) ? JSON.parse(readFileSync(`${dir}/index.json`, 'utf8')) : [];
+    if (list.length) expect(list).toEqual(lines.map((l) => l.id).sort());
+    for (const id of list) expect(existsSync(`${dir}/${id}.mp3`), id).toBe(true);
+  });
 });
